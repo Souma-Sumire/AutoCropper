@@ -1,14 +1,19 @@
 import os
 import sys
 import uuid
+import json
+import shutil
 import base64
 import zipfile
+import threading
+from collections import OrderedDict
 from io import BytesIO
 import time
 import cv2
 import numpy as np
 from flask import Flask, request, jsonify, send_file, render_template
 from cropper import ImageCropper
+
 
 def get_resource_path(relative_path):
     """获取资源绝对路径，兼容常规运行与 PyInstaller 打包环境"""
@@ -18,18 +23,122 @@ def get_resource_path(relative_path):
         base_path = os.path.dirname(os.path.abspath(__file__))
     return os.path.join(base_path, relative_path)
 
+
 template_dir = get_resource_path('templates')
 static_dir = get_resource_path('static')
 app = Flask(__name__, template_folder=template_dir, static_folder=static_dir)
 app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 0
 
-import json
-import shutil
-
 UPLOAD_DIR = "temp_uploads"
 OUTPUT_DIR = "output"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+class _LRUCache:
+    """线程安全轻量 LRU 缓存，避免拖动参数和导出时重复磁盘解码。"""
+
+    def __init__(self, maxsize=16):
+        self._maxsize = maxsize
+        self._data = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            val = self._data.get(key)
+            if val is not None:
+                self._data.move_to_end(key)
+            return val
+
+    def put(self, key, val):
+        with self._lock:
+            self._data[key] = val
+            self._data.move_to_end(key)
+            while len(self._data) > self._maxsize:
+                self._data.popitem(last=False)
+
+    def pop(self, key):
+        with self._lock:
+            return self._data.pop(key, None)
+
+    def clear_prefix(self, prefix):
+        with self._lock:
+            keys = [k for k in self._data if k[0] == prefix]
+            for k in keys:
+                self._data.pop(k, None)
+
+
+_PREVIEW_CACHE = _LRUCache(maxsize=24)   # key: (session_id, file_id) -> (preview_bgr, preview_gray, orient_cache)
+_ORIGINAL_CACHE = _LRUCache(maxsize=6)   # key: (session_id, file_id) -> original_bgr
+
+
+def _read_meta(session_path):
+    meta_path = os.path.join(session_path, "meta.json")
+    if os.path.exists(meta_path):
+        try:
+            with open(meta_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def _write_meta(session_path, meta):
+    meta_path = os.path.join(session_path, "meta.json")
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+
+
+def _get_cached_preview(session_id, file_id):
+    """获取预览彩色图、灰度图及朝向缓存，优先命中内存缓存。"""
+    key = (session_id, file_id)
+    cached = _PREVIEW_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    preview_path = os.path.join(UPLOAD_DIR, session_id, file_id, "preview.png")
+    if not os.path.exists(preview_path):
+        return None, None, None
+    preview_img = ImageCropper.imread(preview_path)
+    if preview_img is None:
+        return None, None, None
+    gray = cv2.cvtColor(preview_img, cv2.COLOR_BGR2GRAY)
+    orient_cache = {}
+    _PREVIEW_CACHE.put(key, (preview_img, gray, orient_cache))
+    return preview_img, gray, orient_cache
+
+
+def _load_original_image(session_id, file_id, session_path, meta):
+    """获取原图（优先内存缓存，其次原始字节文件，最后兼容旧版 original.png / 本地 source_path）。"""
+    key = (session_id, file_id)
+    cached = _ORIGINAL_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    img = None
+    raw_name = meta.get("raw_file")
+    if raw_name:
+        raw_path = os.path.join(session_path, raw_name)
+        if os.path.isfile(raw_path):
+            img = ImageCropper.imread(raw_path)
+
+    if img is None:
+        legacy_path = os.path.join(session_path, "original.png")
+        if os.path.isfile(legacy_path):
+            img = ImageCropper.imread(legacy_path)
+
+    if img is None:
+        source_path = (meta.get("source_path") or "").strip()
+        if source_path and os.path.isfile(source_path):
+            img = ImageCropper.imread(source_path)
+
+    if img is not None and meta.get("inverted"):
+        img = cv2.rotate(img, cv2.ROTATE_180)
+
+    if img is not None:
+        _ORIGINAL_CACHE.put(key, img)
+    return img
+
 
 def choose_folder_dialog(title="选择文件夹"):
     """调出系统文件夹选择对话框，优先使用 tkinter，失败时在 Windows 下回退至 ctypes"""
@@ -51,6 +160,7 @@ def choose_folder_dialog(title="选择文件夹"):
         try:
             import ctypes
             from ctypes import wintypes
+
             class BROWSEINFO(ctypes.Structure):
                 _fields_ = [
                     ('hwndOwner', wintypes.HWND),
@@ -62,6 +172,7 @@ def choose_folder_dialog(title="选择文件夹"):
                     ('lParam', wintypes.LPARAM),
                     ('iImage', ctypes.c_int)
                 ]
+
             BIF_RETURNONLYFSDIRS = 0x0001
             BIF_NEWDIALOGSTYLE = 0x0040
             bi = BROWSEINFO()
@@ -77,6 +188,7 @@ def choose_folder_dialog(title="选择文件夹"):
         except Exception:
             pass
     return ""
+
 
 def choose_files_dialog(title="选择要裁剪的本地图片"):
     """调出系统文件选择对话框，优先使用 tkinter，返回选择的绝对路径列表"""
@@ -98,6 +210,7 @@ def choose_files_dialog(title="选择要裁剪的本地图片"):
     except Exception:
         pass
     return []
+
 
 def cleanup_temp_uploads(max_age_hours=24):
     """扫描并清理超过指定时长的临时上传会话目录，返回清理的目录数量与释放字节数"""
@@ -130,32 +243,53 @@ def cleanup_temp_uploads(max_age_hours=24):
         pass
     return cleaned_count, freed_bytes
 
+
 @app.route('/')
 def index():
     return render_template('index.html', title="AutoCropper Local Debugger")
+
 
 @app.route('/api/ping', methods=['GET'])
 def ping():
     return jsonify({"status": "ok", "message": "服务在线"})
 
-def _process_and_store_image(session_id, original_img, filename, source_path="", source_dir=""):
-    """存储原图、生成预览和缩略图，并记录元数据"""
+
+def _process_and_store_image(session_id, original_img, filename, source_path="", source_dir="", raw_bytes=None):
+    """存储原图（零重编码）、生成预览图并写入内存缓存与元数据。"""
     file_id = str(uuid.uuid4())
     session_path = os.path.join(UPLOAD_DIR, session_id, file_id)
     os.makedirs(session_path, exist_ok=True)
 
-    file_path = os.path.join(session_path, "original.png")
-    ImageCropper.imwrite(file_path, original_img)
+    raw_file = ""
+    if raw_bytes is not None:
+        ext = os.path.splitext(filename)[1].lower() or ".bin"
+        if ext not in (".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"):
+            ext = ".bin"
+        raw_file = f"original_raw{ext}"
+        with open(os.path.join(session_path, raw_file), "wb") as f:
+            f.write(raw_bytes)
+    elif not (source_path and os.path.isfile(source_path)):
+        raw_file = "original.png"
+        ImageCropper.imwrite(os.path.join(session_path, raw_file), original_img)
 
     h, w = original_img.shape[:2]
-    preview_img, scale = ImageCropper.resize_to_limit(original_img, max_height=1600)
-    ImageCropper.imwrite(os.path.join(session_path, "preview.png"), preview_img)
+    preview_img, _ = ImageCropper.resize_to_limit(original_img, max_height=1600)
+    prev_h, prev_w = preview_img.shape[:2]
+    # 使用无压缩 PNG 极速落盘临时预览图（比压缩级别 3 快 10x+）
+    ok, prev_buf = cv2.imencode(".png", preview_img, [cv2.IMWRITE_PNG_COMPRESSION, 0])
+    if ok:
+        with open(os.path.join(session_path, "preview.png"), "wb") as f:
+            f.write(prev_buf.tobytes())
+    else:
+        ImageCropper.imwrite(os.path.join(session_path, "preview.png"), preview_img)
 
     gray = cv2.cvtColor(preview_img, cv2.COLOR_BGR2GRAY)
     auto_thresh = ImageCropper.estimate_best_threshold(gray, "light")
 
-    _, buffer = cv2.imencode('.png', preview_img)
-    thumbnail_base64 = base64.b64encode(buffer).decode('utf-8')
+    # 写入内存缓存，后续预览与导出零磁盘解码
+    key = (session_id, file_id)
+    _PREVIEW_CACHE.put(key, (preview_img, gray, {}))
+    _ORIGINAL_CACHE.put(key, original_img)
 
     resolved_source_dir = ""
     if source_dir and source_dir.strip():
@@ -166,11 +300,17 @@ def _process_and_store_image(session_id, original_img, filename, source_path="",
     meta = {
         "filename": filename,
         "source_path": source_path,
-        "source_dir": resolved_source_dir
+        "source_dir": resolved_source_dir,
+        "raw_file": raw_file,
+        "orig_w": w,
+        "orig_h": h,
+        "preview_w": prev_w,
+        "preview_h": prev_h,
+        "inverted": False,
     }
-    with open(os.path.join(session_path, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False)
+    _write_meta(session_path, meta)
 
+    thumb_url = f"/api/get_file_preview?session_id={session_id}&file_id={file_id}&v={int(time.time() * 1000)}"
     return {
         "session_id": session_id,
         "file_id": file_id,
@@ -179,9 +319,10 @@ def _process_and_store_image(session_id, original_img, filename, source_path="",
         "source_dir": resolved_source_dir,
         "width": w,
         "height": h,
-        "thumbnail": f"data:image/png;base64,{thumbnail_base64}",
+        "thumbnail": thumb_url,
         "suggested_threshold": auto_thresh
     }
+
 
 @app.route('/api/upload', methods=['POST'])
 def upload_image():
@@ -205,9 +346,15 @@ def upload_image():
         return jsonify({"error": "无效的图片格式"}), 400
 
     result = _process_and_store_image(
-        session_id, original_img, file.filename, source_path=source_path, source_dir=source_dir
+        session_id,
+        original_img,
+        file.filename,
+        source_path=source_path,
+        source_dir=source_dir,
+        raw_bytes=file_bytes,
     )
     return jsonify(result)
+
 
 @app.route('/api/pick_images', methods=['POST'])
 def pick_images():
@@ -220,19 +367,22 @@ def pick_images():
     if not paths:
         return jsonify({"files": [], "cancelled": True, "session_id": session_id})
 
-    results = []
-    for p in paths:
+    def _load_one(p):
         if not os.path.isfile(p):
-            continue
+            return None
         img = ImageCropper.imread(p)
         if img is None:
-            continue
-        filename = os.path.basename(p)
-        source_dir = os.path.dirname(p)
-        item = _process_and_store_image(
-            session_id, img, filename, source_path=p, source_dir=source_dir
+            return None
+        return _process_and_store_image(
+            session_id, img, os.path.basename(p), source_path=p, source_dir=os.path.dirname(p)
         )
-        results.append(item)
+
+    if len(paths) > 1:
+        futures = [ImageCropper._executor.submit(_load_one, p) for p in paths]
+        results = [r for r in (f.result() for f in futures) if r is not None]
+    else:
+        item = _load_one(paths[0])
+        results = [item] if item is not None else []
 
     return jsonify({
         "session_id": session_id,
@@ -240,6 +390,7 @@ def pick_images():
         "count": len(results),
         "cancelled": False
     })
+
 
 @app.route('/api/pick_folder', methods=['POST'])
 def pick_folder():
@@ -250,6 +401,7 @@ def pick_folder():
         "folder": path or "",
         "cancelled": not bool(path)
     })
+
 
 @app.route('/api/open_folder', methods=['POST'])
 def open_folder():
@@ -284,53 +436,81 @@ def estimate_threshold():
     file_id = data.get("file_id")
     bg_type = data.get("bg_type", "light")
 
-    session_path = os.path.join(UPLOAD_DIR, session_id, file_id)
-    preview_path = os.path.join(session_path, "preview.png")
-    if not os.path.exists(preview_path):
+    preview_img, gray, _ = _get_cached_preview(session_id, file_id)
+    if preview_img is None:
         return jsonify({"error": "找不到预览文件"}), 404
 
-    preview_img = ImageCropper.imread(preview_path)
-    if preview_img is None:
-        return jsonify({"error": "读取预览文件失败"}), 500
-
-    gray = cv2.cvtColor(preview_img, cv2.COLOR_BGR2GRAY)
     best_thresh = ImageCropper.estimate_best_threshold(gray, bg_type)
     return jsonify({"threshold": best_thresh})
 
+
 def _invert_image_files(session_id, file_id):
-    """将 session 中的 preview.png 和 original.png 旋转 180 度翻转保存，返回新的 preview_img 与 base64 缩略图"""
+    """将预览图旋转 180 度并在元数据标记原图倒置（零原图磁盘重写），返回新的 preview_img 与缩略图 URL。"""
     session_path = os.path.join(UPLOAD_DIR, session_id, file_id)
     preview_path = os.path.join(session_path, "preview.png")
-    original_path = os.path.join(session_path, "original.png")
 
-    preview_img = ImageCropper.imread(preview_path)
+    preview_img, _, _ = _get_cached_preview(session_id, file_id)
     if preview_img is not None:
         preview_img = cv2.rotate(preview_img, cv2.ROTATE_180)
-        ImageCropper.imwrite(preview_path, preview_img)
+        gray = cv2.cvtColor(preview_img, cv2.COLOR_BGR2GRAY)
+        _PREVIEW_CACHE.put((session_id, file_id), (preview_img, gray, {}))
+        ok, prev_buf = cv2.imencode(".png", preview_img, [cv2.IMWRITE_PNG_COMPRESSION, 0])
+        if ok:
+            with open(preview_path, "wb") as f:
+                f.write(prev_buf.tobytes())
+        else:
+            ImageCropper.imwrite(preview_path, preview_img)
 
-    if os.path.exists(original_path):
-        orig_img = ImageCropper.imread(original_path)
-        if orig_img is not None:
-            orig_img = cv2.rotate(orig_img, cv2.ROTATE_180)
-            ImageCropper.imwrite(original_path, orig_img)
+    # 若原图在内存缓存中同步旋转，磁盘原图仅通过 meta["inverted"] 延迟生效
+    orig_cached = _ORIGINAL_CACHE.get((session_id, file_id))
+    if orig_cached is not None:
+        _ORIGINAL_CACHE.put((session_id, file_id), cv2.rotate(orig_cached, cv2.ROTATE_180))
 
-    meta_path = os.path.join(session_path, "meta.json")
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                meta = json.load(f)
-            meta["inverted"] = not meta.get("inverted", False)
-            with open(meta_path, "w", encoding="utf-8") as f:
-                json.dump(meta, f, ensure_ascii=False)
-        except Exception:
-            pass
+    meta = _read_meta(session_path)
+    meta["inverted"] = not meta.get("inverted", False)
+    _write_meta(session_path, meta)
 
-    new_thumb = ""
-    if preview_img is not None:
-        _, buffer = cv2.imencode('.png', preview_img)
-        new_thumb = f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}"
-
+    new_thumb = f"/api/get_file_preview?session_id={session_id}&file_id={file_id}&v={int(time.time() * 1000)}" if preview_img is not None else ""
     return preview_img, new_thumb
+
+
+def _predict_rects_orientation(preview_img, rects, auto_rotate, bg_type, orient_cache=None):
+    """并发预测一批非排除选框的朝向；支持按量化几何键缓存，避免拖动滑块时重复推理。"""
+    results = []
+    pending_rects = []
+    pending_keys = []
+    pending_crops = []
+
+    for r in rects:
+        if r.get("excluded"):
+            continue
+        cache_key = (
+            int(r.get("x", 0)) // 12,
+            int(r.get("y", 0)) // 12,
+            int(r.get("w", 0)) // 12,
+            int(r.get("h", 0)) // 12,
+            bool(auto_rotate),
+        )
+        if orient_cache is not None and cache_key in orient_cache:
+            results.append((r, orient_cache[cache_key]))
+            continue
+        crop = ImageCropper.extract_crop(
+            preview_img, r, scale_x=1.0, scale_y=1.0, auto_rotate=auto_rotate, bg_type=bg_type, fast=True
+        )
+        if crop is not None and crop.size > 0:
+            pending_rects.append(r)
+            pending_keys.append(cache_key)
+            pending_crops.append(crop)
+
+    if pending_crops:
+        degs = ImageCropper.predict_orientations_batch(pending_crops)
+        for r, k, d in zip(pending_rects, pending_keys, degs):
+            if orient_cache is not None:
+                orient_cache[k] = d
+            results.append((r, d))
+
+    return [r for r, _ in results], [d for _, d in results]
+
 
 @app.route('/api/auto_orient', methods=['POST'])
 def auto_orient():
@@ -341,31 +521,18 @@ def auto_orient():
     bg_type = data.get("bg_type", "light")
     auto_rotate = bool(data.get("auto_rotate", True))
 
-    session_path = os.path.join(UPLOAD_DIR, session_id, file_id)
-    preview_path = os.path.join(session_path, "preview.png")
-    if not os.path.exists(preview_path):
+    preview_img, _, _ = _get_cached_preview(session_id, file_id)
+    if preview_img is None:
         return jsonify({"error": "找不到预览文件"}), 404
 
-    preview_img = ImageCropper.imread(preview_path)
-    if preview_img is None:
-        return jsonify({"error": "读取预览文件失败"}), 500
-
+    valid_count = sum(1 for r in rects if not r.get("excluded"))
+    active_rects, degs = _predict_rects_orientation(preview_img, rects, auto_rotate, bg_type)
     changed_count = 0
-    valid_count = 0
-    for r in rects:
-        if r.get("excluded"):
-            continue
-        valid_count += 1
-        crop = ImageCropper.extract_crop(
-            preview_img, r, scale_x=1.0, scale_y=1.0, auto_rotate=auto_rotate, bg_type=bg_type
-        )
-        if crop is not None and crop.size > 0:
-            predicted_deg = ImageCropper.predict_orientation(crop)
-            if predicted_deg != 0:
-                current_orient = int(r.get("orient", 0) or 0)
-                new_orient = (current_orient + predicted_deg) % 360
-                r["orient"] = new_orient
-                changed_count += 1
+    for r, predicted_deg in zip(active_rects, degs):
+        if predicted_deg != 0:
+            current_orient = int(r.get("orient", 0) or 0)
+            r["orient"] = (current_orient + predicted_deg) % 360
+            changed_count += 1
 
     # 规则：如果扫描结果超过半数的切片都需要倒置，则大图应该倒置
     image_rotated = False
@@ -376,16 +543,8 @@ def auto_orient():
         if preview_img is not None:
             image_rotated = True
             img_h, img_w = preview_img.shape[:2]
+            # rotate_rects_180 已精确映射坐标并将各切片朝向翻转 180°，无需重跑人脸推理
             rects = ImageCropper.rotate_rects_180(rects, img_w, img_h)
-            for r in rects:
-                if r.get("excluded"):
-                    continue
-                crop = ImageCropper.extract_crop(
-                    preview_img, r, scale_x=1.0, scale_y=1.0, auto_rotate=auto_rotate, bg_type=bg_type
-                )
-                if crop is not None and crop.size > 0:
-                    deg = ImageCropper.predict_orientation(crop)
-                    r["orient"] = deg
 
     msg = f"检测到超过半数切片倒置（{inverted_count}/{valid_count}），已将大图旋转180°正向放置并校正切片。" if image_rotated else f"已智能校正 {changed_count} 张照片的朝向。"
     resp = {
@@ -398,6 +557,7 @@ def auto_orient():
         resp["thumbnail"] = new_thumbnail
 
     return jsonify(resp)
+
 
 @app.route('/api/preview', methods=['POST'])
 def preview_crops():
@@ -414,33 +574,31 @@ def preview_crops():
     padding = int(data.get("padding", 2))
     debug_mode = data.get("debug_mode", "original")
     allow_auto_invert = bool(data.get("allow_auto_invert", True))
-    
-    session_path = os.path.join(UPLOAD_DIR, session_id, file_id)
-    preview_path = os.path.join(session_path, "preview.png")
-    if not os.path.exists(preview_path):
+
+    preview_img, gray, orient_cache = _get_cached_preview(session_id, file_id)
+    if preview_img is None:
         return jsonify({"error": "找不到预览文件，会话可能失效"}), 404
-        
-    preview_img = ImageCropper.imread(preview_path)
-    gray = cv2.cvtColor(preview_img, cv2.COLOR_BGR2GRAY)
-    
+
     auto_rotate = bool(data.get("auto_rotate", True))
 
     start_time = time.time()
     blurred, thresh = ImageCropper.process_preview(
-        gray, blur_kernel, threshold_val, bg_type, threshold_mode=threshold_mode, morph_size=morph_size
+        gray,
+        blur_kernel,
+        threshold_val,
+        bg_type,
+        threshold_mode=threshold_mode,
+        morph_size=morph_size,
+        image_bgr=preview_img,
     )
     rects, filtered_count = ImageCropper.detect_rects(thresh, min_area_pct, max_area_pct, padding)
 
-    # 自动识别并纠正朝向（自动转正照片）
-    if auto_rotate:
-        for r in rects:
-            crop = ImageCropper.extract_crop(
-                preview_img, r, scale_x=1.0, scale_y=1.0, auto_rotate=True, bg_type=bg_type
-            )
-            if crop is not None and crop.size > 0:
-                deg = ImageCropper.predict_orientation(crop)
-                if deg != 0:
-                    r["orient"] = deg
+    # 并发自动识别并纠正朝向（复用位置未变选框的朝向缓存）
+    if auto_rotate and rects:
+        active_rects, degs = _predict_rects_orientation(preview_img, rects, True, bg_type, orient_cache=orient_cache)
+        for r, deg in zip(active_rects, degs):
+            if deg != 0:
+                r["orient"] = deg
 
     # 规则：如果扫描结果超过半数的切片都需要倒置，则大图应该倒置
     image_rotated = False
@@ -454,34 +612,23 @@ def preview_crops():
             image_rotated = True
             img_h, img_w = preview_img.shape[:2]
             rects = ImageCropper.rotate_rects_180(rects, img_w, img_h)
-            for r in rects:
-                if r.get("excluded"):
-                    continue
-                crop = ImageCropper.extract_crop(
-                    preview_img, r, scale_x=1.0, scale_y=1.0, auto_rotate=auto_rotate, bg_type=bg_type
-                )
-                if crop is not None and crop.size > 0:
-                    deg = ImageCropper.predict_orientation(crop)
-                    r["orient"] = deg
-            # 翻转后若在调试模式下，重新计算二值化图
-            gray = cv2.cvtColor(preview_img, cv2.COLOR_BGR2GRAY)
-            blurred, thresh = ImageCropper.process_preview(
-                gray, blur_kernel, threshold_val, bg_type, threshold_mode=threshold_mode, morph_size=morph_size
-            )
+            if debug_mode in ("threshold", "blurred"):
+                blurred = cv2.rotate(blurred, cv2.ROTATE_180)
+                thresh = cv2.rotate(thresh, cv2.ROTATE_180)
 
     elapsed_ms = int((time.time() - start_time) * 1000)
-    
+
     debug_image_base64 = ""
     if debug_mode == "threshold":
-        _, buffer = cv2.imencode('.png', thresh)
+        _, buffer = cv2.imencode('.png', thresh, [cv2.IMWRITE_PNG_COMPRESSION, 1])
         debug_image_base64 = f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}"
     elif debug_mode == "blurred":
-        _, buffer = cv2.imencode('.png', blurred)
+        _, buffer = cv2.imencode('.png', blurred, [cv2.IMWRITE_PNG_COMPRESSION, 1])
         debug_image_base64 = f"data:image/png;base64,{base64.b64encode(buffer).decode('utf-8')}"
-        
+
     invert_notice = f" 检测到超过半数切片倒置（{inverted_count}/{len(valid_rects)}），已将大图旋转180°正向放置。" if image_rotated else ""
     log_msg = f"检测到轮廓 {len(rects) + filtered_count} 个。保留 {len(rects)} 个，过滤噪点 {filtered_count} 个。模式: {threshold_mode}，耗时: {elapsed_ms}ms。{invert_notice}"
-    
+
     resp = {
         "rects": rects,
         "debug_image": debug_image_base64,
@@ -493,8 +640,9 @@ def preview_crops():
 
     return jsonify(resp)
 
+
 def _collect_cropped_items(session_id, files, naming_template=None, ext="jpg"):
-    """从会话原图按 rects 提取裁剪结果。返回每个裁剪项的字典信息，包含 source_dir。"""
+    """从会话原图按 rects 并行提取裁剪结果。返回每个裁剪项的字典信息，包含 source_dir。"""
     all_cropped_items = []
     ext_clean = ext.lower().lstrip(".")
 
@@ -508,47 +656,51 @@ def _collect_cropped_items(session_id, files, naming_template=None, ext="jpg"):
         name_prefix, _ = os.path.splitext(filename)
 
         session_path = os.path.join(UPLOAD_DIR, session_id, file_id)
-        original_path = os.path.join(session_path, "original.png")
-        preview_path = os.path.join(session_path, "preview.png")
+        meta = _read_meta(session_path)
 
-        # 若未获取到 source_dir，尝试从服务端持久化的 meta.json 读取
         if not source_dir:
-            meta_path = os.path.join(session_path, "meta.json")
-            if os.path.exists(meta_path):
-                try:
-                    with open(meta_path, "r", encoding="utf-8") as mf:
-                        meta = json.load(mf)
-                        source_dir = (meta.get("source_dir") or "").strip()
-                        if not source_dir and meta.get("source_path"):
-                            source_dir = os.path.dirname(meta.get("source_path")).strip()
-                except Exception:
-                    pass
+            source_dir = (meta.get("source_dir") or "").strip()
+            if not source_dir and meta.get("source_path"):
+                source_dir = os.path.dirname(meta.get("source_path")).strip()
 
         if source_dir:
             source_dir = os.path.abspath(os.path.normpath(source_dir.strip().strip('"').strip("'")))
 
-        if not os.path.exists(original_path) or not os.path.exists(preview_path):
-            continue
-
-        original_img = ImageCropper.imread(original_path)
-        preview_img = ImageCropper.imread(preview_path)
-        if original_img is None or preview_img is None:
+        original_img = _load_original_image(session_id, file_id, session_path, meta)
+        if original_img is None:
             continue
 
         orig_h, orig_w = original_img.shape[:2]
-        prev_h, prev_w = preview_img.shape[:2]
+        prev_w = meta.get("preview_w")
+        prev_h = meta.get("preview_h")
+        if not prev_w or not prev_h:
+            preview_img, _, _ = _get_cached_preview(session_id, file_id)
+            if preview_img is None:
+                continue
+            prev_h, prev_w = preview_img.shape[:2]
+
         if prev_w <= 0 or prev_h <= 0:
             continue
         scale_x = orig_w / prev_w
         scale_y = orig_h / prev_h
 
-        crop_idx = 0
-        for r in rects:
-            if r.get("excluded"):
-                continue
-            cropped = ImageCropper.extract_crop(
+        active_rects = [r for r in rects if not r.get("excluded")]
+        if not active_rects:
+            continue
+
+        def _extract_one(r):
+            return ImageCropper.extract_crop(
                 original_img, r, scale_x, scale_y, auto_rotate=auto_rotate, bg_type=bg_type
             )
+
+        if len(active_rects) > 1:
+            futures = [ImageCropper._executor.submit(_extract_one, r) for r in active_rects]
+            crops = [fut.result() for fut in futures]
+        else:
+            crops = [_extract_one(active_rects[0])]
+
+        crop_idx = 0
+        for cropped in crops:
             if cropped is None or cropped.size == 0:
                 continue
             crop_idx += 1
@@ -564,12 +716,14 @@ def _collect_cropped_items(session_id, files, naming_template=None, ext="jpg"):
 
     return all_cropped_items
 
+
 def _export_entry_path(folder, name, flat=False):
     if flat:
         if name.startswith(f"{folder}_") or name.startswith(folder):
             return name
         return f"{folder}_{name}"
     return f"{folder}/{name}"
+
 
 @app.route('/api/check_session', methods=['POST'])
 def check_session():
@@ -578,6 +732,7 @@ def check_session():
     if not sid or not os.path.exists(os.path.join(UPLOAD_DIR, sid)):
         return jsonify({"valid": False})
     return jsonify({"valid": True})
+
 
 @app.route('/api/get_file_preview', methods=['GET'])
 def get_file_preview():
@@ -622,23 +777,30 @@ def export_crops():
     if export_format in ["jpg", "jpeg"]:
         encode_params = [cv2.IMWRITE_JPEG_QUALITY, quality]
     elif export_format == "png":
-        encode_params = [cv2.IMWRITE_PNG_COMPRESSION, 3]
+        encode_params = [cv2.IMWRITE_PNG_COMPRESSION, 1]
+
+    def _encode_item(item):
+        ok, buf = cv2.imencode(encode_ext, item["img"], encode_params)
+        return (item, buf.tobytes() if ok else None)
 
     # 供前端按文件逐步拉取并本地打包
     if export_type == "images":
+        if len(all_cropped_items) > 1:
+            encoded = [f.result() for f in [ImageCropper._executor.submit(_encode_item, it) for it in all_cropped_items]]
+        else:
+            encoded = [_encode_item(all_cropped_items[0])]
+
         images = []
-        for item in all_cropped_items:
+        for item, raw in encoded:
+            if raw is None:
+                continue
             folder = item["folder"]
             name = item["name"]
-            img = item["img"]
-            ok, buffer = cv2.imencode(encode_ext, img, encode_params)
-            if not ok:
-                continue
             images.append({
                 "folder": folder,
                 "name": name,
                 "path": _export_entry_path(folder, name, flat=flat),
-                "data": base64.b64encode(buffer.tobytes()).decode('ascii'),
+                "data": base64.b64encode(raw).decode('ascii'),
             })
         return jsonify({
             "images": images,
@@ -646,15 +808,18 @@ def export_crops():
         })
 
     if export_type == "zip":
+        if len(all_cropped_items) > 1:
+            encoded = [f.result() for f in [ImageCropper._executor.submit(_encode_item, it) for it in all_cropped_items]]
+        else:
+            encoded = [_encode_item(all_cropped_items[0])]
+
+        # JPEG/PNG 已自带压缩，使用 ZIP_STORED 避免重复 DEFLATE 消耗 CPU
+        zip_comp = zipfile.ZIP_STORED if export_format in ("jpg", "jpeg", "png", "webp") else zipfile.ZIP_DEFLATED
         zip_buffer = BytesIO()
-        with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-            for item in all_cropped_items:
-                folder = item["folder"]
-                name = item["name"]
-                img = item["img"]
-                ok, buffer = cv2.imencode(encode_ext, img, encode_params)
-                if ok:
-                    zf.writestr(_export_entry_path(folder, name, flat=flat), buffer.tobytes())
+        with zipfile.ZipFile(zip_buffer, 'w', zip_comp) as zf:
+            for item, raw in encoded:
+                if raw is not None:
+                    zf.writestr(_export_entry_path(item["folder"], item["name"], flat=flat), raw)
         zip_bytes = zip_buffer.getvalue()
         return send_file(
             BytesIO(zip_bytes),
@@ -667,11 +832,11 @@ def export_crops():
         sub = subfolder.strip().strip('"').strip("'") if (subfolder and subfolder.strip()) else "output"
         clean_custom = (custom_path or "").strip().strip('"').strip("'")
         written_dirs = set()
+        write_tasks = []
 
         for item in all_cropped_items:
             folder = item["folder"]
             name = item["name"]
-            img = item["img"]
             item_source_dir = (item.get("source_dir") or "").strip().strip('"').strip("'")
             if item_source_dir:
                 item_source_dir = os.path.abspath(os.path.normpath(item_source_dir))
@@ -691,7 +856,19 @@ def export_crops():
             rel_entry = _export_entry_path(folder, name, flat=flat)
             out_path = os.path.join(base_dir, rel_entry)
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            if not ImageCropper.imwrite(out_path, img, quality=quality):
+            write_tasks.append((out_path, item["img"]))
+
+        def _write_one(task):
+            out_path, img = task
+            return out_path, ImageCropper.imwrite(out_path, img, quality=quality)
+
+        if len(write_tasks) > 1:
+            results = [f.result() for f in [ImageCropper._executor.submit(_write_one, t) for t in write_tasks]]
+        else:
+            results = [_write_one(write_tasks[0])]
+
+        for out_path, ok in results:
+            if not ok:
                 return jsonify({"error": f"写入失败: {out_path}"}), 500
 
         output_paths = sorted(list(written_dirs))
@@ -708,17 +885,21 @@ def export_crops():
 
     return jsonify({"error": "不支持的导出类型"}), 400
 
+
 @app.route('/api/clear_session', methods=['POST'])
 def clear_session():
     data = request.get_json() or {}
     sid = data.get("session_id")
     if not sid:
         return jsonify({"success": False, "error": "缺少 session_id"}), 400
+    _PREVIEW_CACHE.clear_prefix(sid)
+    _ORIGINAL_CACHE.clear_prefix(sid)
     session_path = os.path.join(UPLOAD_DIR, sid)
     if os.path.exists(session_path):
         shutil.rmtree(session_path, ignore_errors=True)
         return jsonify({"success": True, "message": "会话临时文件已清除"})
     return jsonify({"success": True, "message": "会话目录不存在或已被清理"})
+
 
 @app.route('/api/cleanup', methods=['POST'])
 def manual_cleanup():
@@ -733,9 +914,9 @@ def manual_cleanup():
         "message": f"已清理 {count} 个临时会话，释放 {freed_mb} MB 磁盘空间。"
     })
 
+
 if __name__ == '__main__':
     import webbrowser
-    import threading
     import socket
 
     is_frozen = getattr(sys, 'frozen', False)
@@ -798,18 +979,13 @@ if __name__ == '__main__':
 
     threading.Thread(target=open_browser, daemon=True).start()
 
-    print("=" * 60)
-    print("  AutoCropper 智能图像批量裁剪工作台")
-    print("  本地服务地址: http://127.0.0.1:5000")
-    print("  正在自动在浏览器中打开工作台...")
-    print("  提示: 保持此窗口开启即可正常使用，关闭此窗口即退出程序。")
-    print("=" * 60)
-
     if is_frozen:
-        try:
-            from waitress import serve
-            serve(app, host='127.0.0.1', port=5000, threads=6)
-        except ImportError:
-            app.run(host='127.0.0.1', port=5000, debug=False)
+        from waitress import serve
+        print("\n============================================================")
+        print("  AutoCropper 智能扫描分图工具 已启动")
+        print("  服务地址: http://127.0.0.1:5000")
+        print("  关闭此窗口即可退出程序")
+        print("============================================================\n")
+        serve(app, host='127.0.0.1', port=5000, threads=8)
     else:
         app.run(host='127.0.0.1', port=5000, debug=True)

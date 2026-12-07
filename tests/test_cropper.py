@@ -113,4 +113,56 @@ def test_format_crop_name():
     assert name3 == "photo_007.png"
 
 
+def test_otsu_color_fusion_preserves_light_sky():
+    # 白底 (245) 上放置一张顶部为浅蓝天空 (BGR=242,222,200，灰度约 222) 的照片
+    bgr = np.full((300, 300, 3), 245, dtype=np.uint8)
+    bgr[60:220, 60:200] = (120, 100, 90)
+    bgr[60:110, 60:200] = (242, 222, 200)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+
+    _, mask = ImageCropper.process_preview(
+        gray, 3, 200, "light", threshold_mode="otsu", image_bgr=bgr
+    )
+    rects, _ = ImageCropper.detect_rects(mask, min_area_pct=1.0, max_area_pct=80.0, padding=0)
+    assert len(rects) == 1
+    # 浅蓝天空被完整保留，高度应接近 160（而非被切掉后只剩 110）
+    assert rects[0]["h"] >= 145
+    assert rects[0]["y"] <= 68
+
+
+def test_detect_rects_reading_order_row_clustering():
+    # 同一排两张照片上下错位 25px（> 10px），应按从左到右顺序排列
+    thresh = np.zeros((300, 400), dtype=np.uint8)
+    thresh[65:165, 30:130] = 255    # 左图（稍低 25px）
+    thresh[40:140, 220:320] = 255   # 右图（稍高）
+    rects, _ = ImageCropper.detect_rects(thresh, min_area_pct=1.0, max_area_pct=80.0, padding=0)
+    assert len(rects) == 2
+    assert rects[0]["x"] < rects[1]["x"]
+
+
+def test_suppress_contained_rects():
+    rects = [
+        {"x": 10, "y": 10, "w": 200, "h": 200},
+        {"x": 40, "y": 40, "w": 50, "h": 50},
+        {"x": 250, "y": 10, "w": 100, "h": 100},
+    ]
+    kept = ImageCropper._suppress_contained_rects(rects)
+    assert len(kept) == 2
+    assert all(r["w"] >= 100 for r in kept)
+
+
+def test_extract_crop_near_zero_angle_fast_path():
+    img = np.zeros((200, 200, 3), dtype=np.uint8)
+    img[50:110, 40:140] = (10, 200, 50)
+    rect = {
+        "x": 40, "y": 50, "w": 100, "h": 60,
+        "rotated": {"cx": 90.0, "cy": 80.0, "w": 100.0, "h": 60.0, "angle": 0.1, "points": []}
+    }
+    crop = ImageCropper.extract_crop(img, rect, 1.0, 1.0, auto_rotate=True, bg_type="light")
+    assert crop is not None
+    assert crop.shape == (60, 100, 3)
+    assert tuple(crop[30, 50]) == (10, 200, 50)
+
+
+
 

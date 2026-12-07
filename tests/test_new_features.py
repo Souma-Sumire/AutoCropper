@@ -438,3 +438,45 @@ def test_api_open_folder(client, tmp_path, monkeypatch):
     assert ok_data['success'] is True
     assert os.path.normpath(ok_data['path']) == os.path.normpath(str(target_dir))
     assert len(opened_calls) == 1
+
+
+def test_inverted_image_export_consistency_after_cache_eviction(client):
+    """验证大图翻转 180° 仅记录元数据后，即使缓存失效重新从磁盘加载原图，导出内容也严格一致"""
+    from io import BytesIO
+    from app import _invert_image_files, _ORIGINAL_CACHE
+
+    # 顶部蓝色、底部红色，便于区分是否已翻转 180°
+    img = np.zeros((200, 200, 3), dtype=np.uint8)
+    img[:100, :] = (255, 0, 0)
+    img[100:, :] = (0, 0, 255)
+    ok, buf = cv2.imencode('.png', img)
+    assert ok
+
+    up = client.post(
+        '/api/upload',
+        data={'file': (BytesIO(buf.tobytes()), 'invert_check.png')},
+        content_type='multipart/form-data',
+    ).get_json()
+    sid, fid = up['session_id'], up['file_id']
+
+    _invert_image_files(sid, fid)
+    # 主动清空原图内存缓存，强制从磁盘原始字节按 meta['inverted'] 重建
+    _ORIGINAL_CACHE.pop((sid, fid))
+
+    exp = client.post('/api/export', json={
+        'session_id': sid,
+        'export_type': 'images',
+        'format': 'png',
+        'files': [{
+            'file_id': fid,
+            'filename': 'invert_check.png',
+            'rects': [{'x': 0, 'y': 0, 'w': 200, 'h': 200, 'orient': 0}],
+        }],
+    })
+    assert exp.status_code == 200
+    import base64
+    raw = base64.b64decode(exp.get_json()['images'][0]['data'])
+    out_img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+    # 翻转 180° 后顶部应变为红色 (0, 0, 255)
+    assert int(out_img[10, 10, 2]) > 200 and int(out_img[10, 10, 0]) < 50
+    client.post('/api/clear_session', json={'session_id': sid})
