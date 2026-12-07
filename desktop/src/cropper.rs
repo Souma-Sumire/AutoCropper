@@ -1368,3 +1368,71 @@ pub fn encode_gray_png(img: &GrayImage) -> Option<Vec<u8>> {
     enc.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::L8).ok()?;
     Some(buf)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_estimate_threshold_scanner_plate() {
+        let mut gray = GrayImage::from_pixel(300, 300, Luma([233]));
+        for y in 60..200 {
+            for x in 60..200 {
+                gray.put_pixel(x, y, Luma([80]));
+            }
+        }
+        let th = estimate_best_threshold(&gray, "light");
+        assert!(th >= 200 && th <= 232, "expected scanner plate threshold in [200,232], got {}", th);
+    }
+
+    #[test]
+    fn test_portrait_crop_keeps_portrait_orientation() {
+        let mut img = RgbImage::from_pixel(200, 200, image::Rgb([255, 255, 255]));
+        for y in 50..150 {
+            for x in 70..130 {
+                img.put_pixel(x, y, image::Rgb([30, 60, 200]));
+            }
+        }
+        let rect = RectItem {
+            x: 70,
+            y: 50,
+            w: 60,
+            h: 100,
+            orient: 0,
+            excluded: false,
+            flip180: None,
+            rotated: Some(RotatedInfo {
+                cx: 100.0,
+                cy: 100.0,
+                w: 60.0,
+                h: 100.0,
+                angle: 2.0,
+                points: vec![],
+            }),
+        };
+        let crop = extract_crop(&img, &rect, 1.0, 1.0, true, "light").unwrap();
+        assert_eq!(crop.dimensions(), (60, 100));
+    }
+
+    #[test]
+    fn test_dual_threshold_splits_adjacent_light_border_photos() {
+        let mut gray = GrayImage::from_pixel(500, 300, Luma([235]));
+        for y in 60..220 {
+            for x in 40..440 {
+                gray.put_pixel(x, y, Luma([205]));
+            }
+        }
+        for y in 75..205 {
+            for x in 55..225 {
+                gray.put_pixel(x, y, Luma([90]));
+            }
+            for x in 255..425 {
+                gray.put_pixel(x, y, Luma([90]));
+            }
+        }
+        let (blurred, thresh, used_th) = process_preview(&gray, 3, 215, "light", "fixed", 0, None);
+        let (rects, _) = detect_rects(&thresh, 1.0, 80.0, 0, Some(&blurred), "light", used_th);
+        assert_eq!(rects.len(), 2);
+        assert!(rects[0].x < rects[1].x);
+    }
+}

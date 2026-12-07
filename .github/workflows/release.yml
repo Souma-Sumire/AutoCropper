@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: '发布版本 Tag（例如 v1.0.0，留空则仅执行构建验证不发布）'
+        description: '发布版本 Tag（例如 v2.0.0，留空则仅执行构建验证不发布）'
         required: false
         type: string
         default: ''
@@ -28,44 +28,24 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Executable Package
+    name: Build Windows Desktop Executable
     runs-on: windows-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-          cache: 'pip'
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pyinstaller
+      - name: Run Rust Tests
+        shell: pwsh
+        run: cargo test --manifest-path desktop/Cargo.toml
 
-      - name: Run Pytest Suite
-        run: |
-          python -m pytest tests/
-
-      - name: Build Executable Package via PyInstaller
+      - name: Build Desktop Package
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean --onedir `
-            --name "AutoCropper" `
-            --add-data "templates;templates" `
-            --add-data "static;static" `
-            --add-data "models;models" `
-            --hidden-import "waitress" `
-            --exclude-module "tkinter" `
-            --exclude-module "unittest" `
-            --exclude-module "pydoc" `
-            app.py
-
-          # 压缩便携目录为 zip 供用户解压即用秒开
+          pwsh -NoProfile -File desktop/build_desktop.ps1
           Compress-Archive -Path "dist/AutoCropper/*" -DestinationPath "dist/AutoCropper-Windows-x64.zip" -Force
 
       - name: Verify Package

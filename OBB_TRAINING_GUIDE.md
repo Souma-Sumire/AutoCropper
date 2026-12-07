@@ -1,14 +1,16 @@
 # AutoCropper OBB 模型训练与项目交接指南
 
-本文档面向后续接手训练与集成的开发者或 AI，涵盖项目当前双端架构、旋转框模型（`models/photo_obb.onnx`）的数据合成与训练导出契约、模型接入步骤、打包方式及关键避坑约束。
+本文档面向后续接手训练与集成的开发者或 AI，涵盖项目当前纯 Rust 独立桌面端架构、旋转框模型（`models/photo_obb.onnx`）的数据合成与训练导出契约、模型接入步骤、打包方式及关键避坑约束。
 
-## 项目现状与双端架构
+## 项目架构（仅保留独立 `.exe` 桌面端）
 
-仓库包含两套共享前端与同一套检测思路的实现，前端静态资源（`templates/index.html`、`static/css/style.css`、`static/js/app.js`）由两者共同使用：
+旧的 Python/Flask 浏览器启动方式已彻底移除，仓库目前仅保留纯 Rust 原生独立桌面端：
 
-- **Rust 独立桌面版（主交付形态）**：位于 `desktop/`，基于 `tao` 与 `wry` 调用 Windows 系统自带 WebView2，不弹外部浏览器，前端资源编译内嵌进可执行文件，原图与预览图全程驻留内存无磁盘临时目录。推理基于 `ort`（`load-dynamic` + `directml`），默认优先走 Windows DirectML GPU，不可用时回退 CPU。执行 `desktop/build_desktop.ps1` 构建并产出 `dist/AutoCropper/AutoCropper.exe`。
-- **Python 服务与测试基线**：位于 `app.py`、`cropper.py` 与 `tests/`，用于算法快速验证与回归测试，验证命令为 `python -m pytest -q -p no:cacheprovider`。
-- **已接入的朝向模型**：`models/orientation_v2.onnx`（来源 HuggingFace `DuarteBarbosa/deep-image-orientation-detection` 的 `orientation_model_v2_0.9882.onnx`），输入动态 batch `[N, 3, 384, 384]` RGB（ImageNet 均值 `[0.485, 0.456, 0.406]`、标准差 `[0.229, 0.224, 0.225]`），输出 `[N, 4]` 对应需要旋转 `0° / 90° / 180° / 270°`。该权重体积较大已被 `.gitignore` 忽略，新环境需自行下载放入 `models/`。
+- **桌面端源码**：位于 `desktop/`，基于 `tao` 与 `wry` 调用 Windows 系统自带 WebView2，双击即开独立窗口，不弹外部浏览器。
+- **前端界面源码**：`templates/index.html`、`static/css/style.css`、`static/js/app.js` 由 `desktop/src/server.rs` 在编译期通过 `include_str!` 直接内嵌进 `AutoCropper.exe`，运行时全内存处理无磁盘临时目录。
+- **GPU 推理引擎**：基于 `ort`（`load-dynamic` + `directml`），默认优先走 Windows DirectML GPU（兼容 NVIDIA / AMD / Intel 显卡），无可用 GPU 时自动回退 CPU。
+- **已接入的朝向模型**：`models/orientation_v2.onnx`（来源 HuggingFace `DuarteBarbosa/deep-image-orientation-detection` 的 `orientation_model_v2_0.9882.onnx`），输入动态 batch `[N, 3, 384, 384]` RGB（ImageNet 均值 `[0.485, 0.456, 0.406]`、标准差 `[0.229, 0.224, 0.225]`），输出 `[N, 4]` 对应需旋转 `0° / 90° / 180° / 270°`。权重体积较大已被 `.gitignore` 忽略，新环境需自行下载放入 `models/`。
+- **一键构建**：执行 `pwsh -NoProfile -File desktop/build_desktop.ps1` 产出完整便携目录 `dist/AutoCropper/AutoCropper.exe`。
 
 ## 目标与必须解决的困难场景
 
@@ -76,33 +78,30 @@ best.export(
 
 导出后将 `best.onnx` 复制为 `models/photo_obb.onnx`。
 
-## 模型训练完成后的代码接入步骤
+## 模型训练完成后的 Rust 接入步骤
 
-后续 AI 拿到 `models/photo_obb.onnx` 后，按以下顺序接入两端：
+后续 AI 拿到 `models/photo_obb.onnx` 后，直接接入 `desktop/` 即可：
 
-1. **Rust 桌面端接入**：
-   - 在 `desktop/src/orient.rs` 同级新增 OBB 推理模块（或在 `orient.rs` 中复用已初始化的 DirectML `Environment`），检测 `models/photo_obb.onnx` 存在时创建独立 `Session`。
-   - 前处理：将预览图 RGB 等比 letterbox 至 `1024x1024`（填充 `114`），归一化 `[0, 1]` 排成 NCHW `float32`。
-   - 后处理：解析 `[1, 6, 21504]`，过滤 `conf < 0.35`，执行 Rotated NMS（IoU 阈值 `0.45`），反算 letterbox 偏移与缩放映射回预览图坐标，转换为 `desktop/src/cropper.rs` 的 `RectItem`。
-   - 调度入口：在 `desktop/src/server.rs` 的 `/api/preview` 与 `desktop/src/main.rs` 的 `--bench` 中，当 `models/photo_obb.onnx` 可用且模式为自动检测时优先走 OBB 路径，不可用或手动固定阈值微调时保留现有 `detect_rects` 路径。
-   - 打包同步：在 `desktop/build_desktop.ps1` 中补充将 `models/photo_obb.onnx` 复制到 `dist/AutoCropper/models/`。
-2. **Python 端同步接入**：
-   - 在 `cropper.py` 中参照 `orientation_v2.onnx` 的懒加载方式接入 `models/photo_obb.onnx`（优先 `DmlExecutionProvider`），保持 `tests/` 下全部现有测试通过。
+1. 在 `desktop/src/orient.rs` 同级新增 OBB 推理模块（或在 `orient.rs` 中复用已初始化的 DirectML `Environment`），检测 `models/photo_obb.onnx` 存在时创建独立 `Session`。
+2. 前处理：将预览图 RGB 等比 letterbox 至 `1024x1024`（填充 `114`），归一化 `[0, 1]` 排成 NCHW `float32`。
+3. 后处理：解析 `[1, 6, 21504]`，过滤 `conf < 0.35`，执行 Rotated NMS（IoU 阈值 `0.45`），反算 letterbox 偏移与缩放映射回预览图坐标，转换为 `desktop/src/cropper.rs` 的 `RectItem`。
+4. 调度入口：在 `desktop/src/server.rs` 的 `/api/preview` 与 `desktop/src/main.rs` 的 `--bench` 中，当 `models/photo_obb.onnx` 可用且模式为自动检测时优先走 OBB 路径，不可用或手动固定阈值微调时保留现有 `detect_rects` 路径。
+5. 打包同步：在 `desktop/build_desktop.ps1` 中补充将 `models/photo_obb.onnx` 复制到 `dist/AutoCropper/models/`。
 
 ## 关键设计约束与避坑清单
 
 - **禁止强行放倒竖版照片**：OBB 输出角度与 `extract_crop` 旋转纠偏都必须将角度归一化到 `[-45°, 45°]`（超出时加减 90° 并互换宽高），不得按 `rw < rh` 强行旋转 90°，否则会导致竖版照片被放倒并引发朝向模型误判。
 - **Windows GNU 工具链约束**：本机 Rust 默认目标为 `stable-x86_64-pc-windows-gnu`，未安装 MSVC Build Tools。新增 Rust 依赖须避免强绑定 MSVC 静态库；`ort` 继续保持 `load-dynamic` 与 `directml` 特性。
-- **DirectML GPU 运行依赖**：桌面端打包分发时，`dist/AutoCropper/` 目录须同时包含 `AutoCropper.exe`、`WebView2Loader.dll` 与 DirectML 版 `onnxruntime.dll`（由 `pip install onnxruntime-directml` 提供），缺失 DirectML 支持时引擎会自动回退 CPU。
+- **DirectML GPU 运行依赖**：桌面端分发目录 `dist/AutoCropper/` 须同时包含 `AutoCropper.exe`、`WebView2Loader.dll` 与 DirectML 版 `onnxruntime.dll`（由 `pip install onnxruntime-directml` 提供），缺失 DirectML 支持时引擎会自动回退 CPU。
 - **扫描盖板亮度特性**：真实扫描盖板常见灰度在 `225~235` 而非 `255`，传统兜底路径依赖四边背景峰建模，勿改回固定 `190` 上限。
-- **隐私与仓库卫生**：禁止将用户真实扫描素材、本机隐私路径或大体积 `.onnx` 模型权重提交进 Git；临时验证脚本勿放入仓库根目录。
+- **隐私与仓库卫生**：禁止将用户真实扫描素材、本机隐私路径或大体积 `.onnx` 模型权重提交进 Git。
 
 ## 验收门槛与验证命令
 
 - 验证集指标：`mAP50 >= 0.98`，`mAP50-95 >= 0.90`。
 - 真实扫描页验收：无缝砖墙拼贴与高密度小照场景下召回率 `>= 98%`，零跨图误粘连、零高亮天空切裂、重叠框对为 `0`。
 - 性能指标：DirectML GPU 单页 `1024x1024` 推理耗时 `< 25 ms`。
-- 回归与实测命令：
-  - Python 回归：`python -m pytest -q -p no:cacheprovider`
+- 回归与打包命令：
+  - Rust 单元测试：`cargo test --manifest-path desktop/Cargo.toml`
   - 桌面端打包：`pwsh -NoProfile -File desktop/build_desktop.ps1`
   - 桌面端批测：`dist/AutoCropper/AutoCropper.exe --bench <图片目录>`
