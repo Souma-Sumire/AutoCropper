@@ -591,7 +591,11 @@ def preview_crops():
         morph_size=morph_size,
         image_bgr=preview_img,
     )
-    rects, filtered_count = ImageCropper.detect_rects(thresh, min_area_pct, max_area_pct, padding)
+    used_th = ImageCropper.estimate_best_threshold(gray, bg_type) if threshold_mode == "otsu" else threshold_val
+    rects, filtered_count = ImageCropper.detect_rects(
+        thresh, min_area_pct, max_area_pct, padding,
+        image_gray=blurred, bg_type=bg_type, used_threshold=used_th,
+    )
 
     # 并发自动识别并纠正朝向（复用位置未变选框的朝向缓存）
     if auto_rotate and rects:

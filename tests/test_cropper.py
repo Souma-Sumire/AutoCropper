@@ -164,5 +164,34 @@ def test_extract_crop_near_zero_angle_fast_path():
     assert tuple(crop[30, 50]) == (10, 200, 50)
 
 
+def test_extract_crop_portrait_keeps_portrait_orientation():
+    # 竖版照片 (w=60, h=100, angle=2°) 纠偏后应保持竖版，绝不被强行旋转 90° 放倒
+    img = np.full((200, 200, 3), 255, dtype=np.uint8)
+    img[50:150, 70:130] = (30, 60, 200)
+    rect = {
+        "x": 70, "y": 50, "w": 60, "h": 100,
+        "rotated": {"cx": 100.0, "cy": 100.0, "w": 60.0, "h": 100.0, "angle": 2.0, "points": []}
+    }
+    crop = ImageCropper.extract_crop(img, rect, 1.0, 1.0, auto_rotate=True, bg_type="light")
+    assert crop is not None
+    assert crop.shape[0] == 100 and crop.shape[1] == 60
+
+
+def test_detect_rects_splits_adjacent_photos_merged_by_light_border():
+    # 模拟两张通过浅色泛黄白边 (灰度 205) 横向粘连的照片，主体较暗 (灰度 90)，背景 235
+    gray = np.full((300, 500), 235, dtype=np.uint8)
+    gray[60:220, 40:440] = 205  # 粘连在一起的白边
+    gray[75:205, 55:225] = 90   # 左图核心
+    gray[75:205, 255:425] = 90  # 右图核心
+    _, thresh = ImageCropper.process_preview(gray, 3, 215, "light", threshold_mode="fixed")
+    rects, _ = ImageCropper.detect_rects(
+        thresh, min_area_pct=1.0, max_area_pct=80.0, padding=0,
+        image_gray=gray, bg_type="light", used_threshold=215,
+    )
+    assert len(rects) == 2
+    assert rects[0]["x"] < rects[1]["x"]
+
+
+
 
 

@@ -79,27 +79,44 @@ class ImageCropper:
 
     @staticmethod
     def estimate_best_threshold(image_gray, bg_type="light"):
-        """通过分析灰度直方图快速估算最佳二值化阈值（抗纯白盖板反光与底纸纹理干扰）。"""
+        """结合直方图 Otsu 与四边背景峰建模快速估算最佳二值化阈值，既抗纯白盖板反光又保留亮天空与浅色照片。"""
         blurred = cv2.GaussianBlur(image_gray, (5, 5), 0)
         hist = cv2.calcHist([blurred], [0], None, [256], [0, 256]).ravel().astype(np.float64)
+        h, w = blurred.shape[:2]
+        band = max(2, min(16, min(h, w) // 30))
+        border = np.concatenate([
+            blurred[:band, :].ravel(),
+            blurred[h - band:, :].ravel(),
+            blurred[:, :band].ravel(),
+            blurred[:, w - band:].ravel(),
+        ])
 
         if bg_type == "light":
-            # 寻找浅色背景主峰（忽略 >248 纯白过曝尖峰，若全在 >248 则退回全范围）
+            # 在高亮区找背景主峰（先优先 [180..248] 避开纯白过曝尖峰，占比不足则看全区间）
             bg_slice = hist[180:249]
             if bg_slice.sum() > hist.sum() * 0.05:
                 bg_peak = 180 + int(np.argmax(bg_slice))
             else:
                 bg_peak = 180 + int(np.argmax(hist[180:]))
 
-            # 截断纯白盖板反光区 (>242) 做 Otsu
             trimmed = hist.copy()
             trimmed[242:] = 0.0
-            if trimmed.sum() > 100:
-                otsu_val = _otsu_from_hist(trimmed)
-                upper = max(190, min(230, bg_peak - 12))
-                boosted_otsu = round(otsu_val * 1.12)
-                return int(max(60, min(upper, boosted_otsu)))
-            return int(max(60, min(225, _otsu_from_hist(hist))))
+            base_otsu = _otsu_from_hist(trimmed) if trimmed.sum() > 100 else _otsu_from_hist(hist)
+            boosted = round(base_otsu * 1.12)
+
+            # 若四边存在均匀浅色扫描底板，将阈值贴合至背景峰安全下沿，保留亮天空与低对比度老照片
+            b_cut = np.percentile(border, 50)
+            bg_samples = border[border >= b_cut]
+            bg_med = float(np.median(bg_samples)) if bg_samples.size else float(bg_peak)
+            bg_std = float(np.std(bg_samples)) if bg_samples.size else 20.0
+            if bg_med >= 200.0 and bg_std <= 12.0:
+                ref_bg = min(float(bg_peak), bg_med) if bg_peak >= 200 else bg_med
+                margin = max(14.0, bg_std * 3.8 + 8.0)
+                safe_thresh = int(round(ref_bg - margin))
+                return int(max(60, min(232, max(boosted, safe_thresh))))
+
+            upper = max(190, min(230, bg_peak - 12))
+            return int(max(60, min(upper, boosted)))
 
         # 暗色背景：在低亮度区寻找背景峰并保留安全下限
         bg_slice = hist[:80]
@@ -110,14 +127,14 @@ class ImageCropper:
 
     @staticmethod
     def _build_color_foreground_mask(image_bgr, bg_type="light"):
-        """基于 Lab 背景色度建模提取彩色前景掩模，防止浅蓝天空/浅色边缘在纯灰度下被裁切。"""
+        """基于 Lab 背景色度建模提取显著彩色前景掩模（高分辨率防窄缝粘连，且不对微弱泛黄白边误触发）。"""
         h, w = image_bgr.shape[:2]
         if h < 16 or w < 16:
             return None
-        # 在最长边 <=400px 上计算色彩距离，使用 OpenCV SIMD 加速（<2ms）
+        # 保留较高分辨率（最长边 <=800px），防止窄缝在低分辨率下被糊死导致多图粘连
         max_dim = max(h, w)
-        if max_dim > 400:
-            scale = 400.0 / max_dim
+        if max_dim > 800:
+            scale = 800.0 / max_dim
             small = cv2.resize(
                 image_bgr,
                 (max(16, int(w * scale)), max(16, int(h * scale))),
@@ -128,13 +145,13 @@ class ImageCropper:
 
         lab = cv2.cvtColor(small, cv2.COLOR_BGR2Lab)
         sh, sw = lab.shape[:2]
-        band = max(2, min(8, min(sh, sw) // 30))
+        band = max(2, min(10, min(sh, sw) // 35))
 
         border_pixels = np.concatenate([
-            lab[:band, :].reshape(-1, 3),
-            lab[sh - band:, :].reshape(-1, 3),
-            lab[:, :band].reshape(-1, 3),
-            lab[:, sw - band:].reshape(-1, 3),
+            lab[:band, ::2].reshape(-1, 3),
+            lab[sh - band:, ::2].reshape(-1, 3),
+            lab[:, :band:2].reshape(-1, 3),
+            lab[:, sw - band::2].reshape(-1, 3),
         ], axis=0)
         if border_pixels.shape[0] < 16:
             return None
@@ -155,8 +172,9 @@ class ImageCropper:
         bg_b = int(round(float(np.median(bg_samples[:, 2]))))
 
         chroma_dev = np.abs(bg_samples[:, 1].astype(np.int16) - bg_a) + np.abs(bg_samples[:, 2].astype(np.int16) - bg_b)
-        bg_chroma_noise = float(np.percentile(chroma_dev, 90))
-        chroma_thresh = max(14, int(round(bg_chroma_noise * 2.8 + 10)))
+        bg_chroma_noise = float(np.percentile(chroma_dev, 95))
+        # 收紧色度阈值，仅保留真正有明显色彩（如蓝天/彩色物体）的区域，避免泛黄黑白照白边粘连
+        chroma_thresh = max(18, int(round(bg_chroma_noise * 3.2 + 12)))
 
         L_ch, a_ch, b_ch = cv2.split(lab)
         da = cv2.absdiff(a_ch, bg_a)
@@ -164,15 +182,14 @@ class ImageCropper:
         chroma_dist = cv2.add(da, db)
 
         if bg_type == "light":
-            # L_ch <= bg_L + 8 防止纯白反光触发；dL >= 6 等价于 L_ch <= bg_L - 6
-            strong_chroma = (chroma_dist >= chroma_thresh) & (L_ch <= min(255, bg_L + 8))
-            mid_chroma = (chroma_dist >= max(10, chroma_thresh - 4)) & (L_ch <= max(0, bg_L - 6))
+            strong_chroma = (chroma_dist >= chroma_thresh) & (L_ch <= min(255, bg_L + 4))
+            mid_chroma = (chroma_dist >= max(14, chroma_thresh - 4)) & (L_ch <= max(0, bg_L - 8))
         else:
-            strong_chroma = (chroma_dist >= chroma_thresh) & (L_ch >= max(0, bg_L - 8))
-            mid_chroma = (chroma_dist >= max(10, chroma_thresh - 4)) & (L_ch >= min(255, bg_L + 6))
+            strong_chroma = (chroma_dist >= chroma_thresh) & (L_ch >= max(0, bg_L - 4))
+            mid_chroma = (chroma_dist >= max(14, chroma_thresh - 4)) & (L_ch >= min(255, bg_L + 8))
 
         mask_u8 = np.where(strong_chroma | mid_chroma, np.uint8(255), np.uint8(0))
-        if max_dim > 400:
+        if max_dim > 800:
             mask_u8 = cv2.resize(mask_u8, (w, h), interpolation=cv2.INTER_NEAREST)
         return mask_u8
 
@@ -220,11 +237,12 @@ class ImageCropper:
         else:
             _, thresh = cv2.threshold(blurred, threshold_val, 255, thresh_type)
 
-        # 默认消除细小斜条纹与纸纹噪点
+        # 默认消除细小斜条纹与纸纹噪点；默认闭运算核不放大，避免紧贴照片间窄缝被桥接粘连
         active_morph = max(3, morph_size) if morph_size else 3
         k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (active_morph, active_morph))
         thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, k_open)
-        k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (active_morph + 2, active_morph + 2))
+        close_size = (active_morph + 2) if morph_size else 3
+        k_close = cv2.getStructuringElement(cv2.MORPH_RECT, (close_size, close_size))
         thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, k_close)
 
         return blurred, thresh
@@ -285,19 +303,318 @@ class ImageCropper:
         return kept
 
     @staticmethod
-    def detect_rects(thresh_img, min_area_pct, max_area_pct, padding):
+    def _try_split_merged_contour(thresh_img, contour, min_contour_area, depth=0):
+        """
+        对疑似粘连的低实心度/异常细长轮廓，尝试按水平或垂直投影的窄颈部谷值切分。
+        仅在切分后两侧子轮廓均达标且平均矩形度显著提升时采纳，防止把单张正常照片误切。
+        """
+        if depth >= 3:
+            return [contour]
+        x, y, bw, bh = cv2.boundingRect(contour)
+        if bw < 60 or bh < 60:
+            return [contour]
+
+        roi = np.zeros((bh, bw), dtype=np.uint8)
+        shifted = contour - np.array([[[x, y]]], dtype=contour.dtype)
+        cv2.drawContours(roi, [shifted], -1, 255, thickness=-1)
+
+        orig_rect = cv2.minAreaRect(contour)
+        orig_solidity = cv2.contourArea(contour) / max(1.0, orig_rect[1][0] * orig_rect[1][1])
+
+        best_cut = None  # (score_gain, axis, pos)
+        for axis in (0, 1):
+            # axis=0: 水平切线（沿 y 找行宽谷值）；axis=1: 垂直切线（沿 x 找列高谷值）
+            proj = (roi > 0).sum(axis=1 if axis == 0 else 0).astype(np.float32)
+            length = proj.shape[0]
+            if length < 60:
+                continue
+            margin = max(16, int(length * 0.14))
+            if length - 2 * margin <= 4:
+                continue
+            mid_proj = proj[margin:length - margin]
+            min_idx = int(np.argmin(mid_proj))
+            valley = float(mid_proj[min_idx])
+            pos = margin + min_idx
+
+            left_peak = float(np.max(proj[:pos])) if pos > 0 else 0.0
+            right_peak = float(np.max(proj[pos + 1:])) if pos + 1 < length else 0.0
+            side_min_peak = min(left_peak, right_peak)
+            if side_min_peak <= 0:
+                continue
+            valley_ratio = valley / side_min_peak
+
+            # 仅在存在明显窄颈部（谷值 < 两侧较矮峰值的 25%）时尝试切分
+            if valley_ratio <= 0.25:
+                score = 1.0 - valley_ratio
+                if best_cut is None or score > best_cut[0]:
+                    best_cut = (score, axis, pos)
+
+        if best_cut is None:
+            return [contour]
+
+        _, axis, pos = best_cut
+        cut_roi = roi.copy()
+        if axis == 0:
+            cut_roi[max(0, pos - 1):min(bh, pos + 2), :] = 0
+        else:
+            cut_roi[:, max(0, pos - 1):min(bw, pos + 2)] = 0
+
+        sub_cnts, _ = cv2.findContours(cut_roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        valid_subs = [sc for sc in sub_cnts if cv2.contourArea(sc) >= min_contour_area]
+        if len(valid_subs) < 2:
+            return [contour]
+
+        # 校验切分后各子块的平均矩形度是否明显优于原粘连轮廓
+        sub_solidities = []
+        for sc in valid_subs:
+            sr = cv2.minAreaRect(sc)
+            sub_solidities.append(cv2.contourArea(sc) / max(1.0, sr[1][0] * sr[1][1]))
+        mean_sub_solidity = sum(sub_solidities) / len(sub_solidities)
+        if mean_sub_solidity < orig_solidity + 0.04 and orig_solidity >= 0.78:
+            return [contour]
+
+        result = []
+        offset = np.array([[[x, y]]], dtype=contour.dtype)
+        for sc in valid_subs:
+            sc_global = sc + offset
+            # 若子轮廓仍疑似粘连，递归尝试切分
+            sr = cv2.minAreaRect(sc_global)
+            sa = cv2.contourArea(sc_global)
+            s_sol = sa / max(1.0, sr[1][0] * sr[1][1])
+            s_ar = max(sr[1][0], sr[1][1]) / max(1.0, min(sr[1][0], sr[1][1]))
+            if s_sol < 0.80 or s_ar > 2.1:
+                result.extend(ImageCropper._try_split_merged_contour(thresh_img, sc_global, min_contour_area, depth + 1))
+            else:
+                result.append(sc_global)
+        return result
+
+    @staticmethod
+    def _split_by_core_seeds(roi_mask, roi_gray, core_thresh, bg_type, min_contour_area, depth=0, allow_l1_fallback=False):
+        """
+        双阈值核心间隙直切拆粘连：
+        用更严阈值 core_thresh 提取独立主体核心，若分离出 >=2 个核心，则在核心之间的水平/垂直间隙中
+        寻找最接近白边/背景的直切线将 roi_mask 笔直切开（零 Voronoi 斜角，极速且保留完整白边）。
+        """
+        if depth >= 4:
+            return None
+        bh, bw = roi_mask.shape[:2]
+        if bh < 60 or bw < 60:
+            return None
+
+        thresh_type = cv2.THRESH_BINARY_INV if bg_type == "light" else cv2.THRESH_BINARY
+        _, core = cv2.threshold(roi_gray, core_thresh, 255, thresh_type)
+        core = cv2.bitwise_and(core, roi_mask)
+        k5 = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+        core = cv2.morphologyEx(core, cv2.MORPH_OPEN, k5)
+
+        seed_cnts, _ = cv2.findContours(core, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_seed_area = max(min_contour_area * 0.65, 1600.0)
+        seeds = []
+        seed_cnts_kept = []
+        for sc in seed_cnts:
+            sa = cv2.contourArea(sc)
+            if sa < min_seed_area:
+                continue
+            sx, sy, sw, sh = cv2.boundingRect(sc)
+            if sw < 40 or sh < 40:
+                continue
+            seeds.append((sx, sy, sw, sh, sa))
+            seed_cnts_kept.append(sc)
+
+        if len(seeds) < 2 or len(seeds) > 20:
+            return None
+
+        # 在水平（沿 y）与垂直（沿 x）方向寻找穿过最少核心且最靠近亮白边/背景的直切线
+        core_fg = (core > 0)
+        best_cut = None  # (score, axis, pos)
+        for axis in (0, 1):
+            length = bh if axis == 0 else bw
+            margin = max(20, int(length * 0.08))
+            if length - 2 * margin <= 4:
+                continue
+
+            # 核心投影：谷值为 0 表示存在彻底分离核心的直通间隙
+            core_proj = core_fg.sum(axis=1 if axis == 0 else 0)
+            mid_core = core_proj[margin:length - margin]
+            min_core = int(np.min(mid_core))
+            other_dim = bw if axis == 0 else bh
+            # 切线最多允许擦过极少量核心像素（< 6% 宽度）
+            if min_core > max(4, int(other_dim * 0.06)):
+                continue
+
+            # 在所有接近最小核心穿越的位置中，挑选 roi_gray 最亮（light）或最暗（dark）的接缝线
+            cand_indices = np.where(mid_core <= min_core + 2)[0] + margin
+            # 确保切线两侧均存在至少一个核心种子
+            valid_cands = []
+            for pos in cand_indices:
+                if axis == 0:
+                    has_left = any((sy + sh * 0.5) < pos for _, sy, _, sh, _ in seeds)
+                    has_right = any((sy + sh * 0.5) > pos for _, sy, _, sh, _ in seeds)
+                else:
+                    has_left = any((sx + sw * 0.5) < pos for sx, _, sw, _, _ in seeds)
+                    has_right = any((sx + sw * 0.5) > pos for sx, _, sw, _, _ in seeds)
+                if has_left and has_right:
+                    valid_cands.append(int(pos))
+
+            if not valid_cands:
+                continue
+
+            # 计算每条候选线在前景内的灰度均值（light 背景下越亮越可能是白边接缝）
+            best_pos = valid_cands[len(valid_cands) // 2]
+            best_line_score = -1e9
+            for pos in valid_cands:
+                if axis == 0:
+                    line_mask = roi_mask[pos, :] > 0
+                    line_vals = roi_gray[pos, line_mask]
+                else:
+                    line_mask = roi_mask[:, pos] > 0
+                    line_vals = roi_gray[line_mask, pos]
+                if line_vals.size == 0:
+                    continue
+                mean_v = float(np.mean(line_vals))
+                # 偏好接缝处亮度接近白边且核心穿越为 0
+                pen = float(core_proj[pos]) * 4.0
+                s_val = (mean_v if bg_type == "light" else (255.0 - mean_v)) - pen
+                if s_val > best_line_score:
+                    best_line_score = s_val
+                    best_pos = pos
+
+            # 要求接缝线确实偏亮（light）或偏暗（dark），避免切穿正常照片画面
+            if bg_type == "light" and (best_line_score + float(core_proj[best_pos]) * 4.0) < core_thresh - 10:
+                continue
+            if bg_type != "light" and (255.0 - (best_line_score + float(core_proj[best_pos]) * 4.0)) > core_thresh + 10:
+                continue
+
+            # 优先选择零核心穿越且接缝最明显的切线
+            total_score = best_line_score - (0.0 if core_proj[best_pos] == 0 else 25.0)
+            if best_cut is None or total_score > best_cut[0]:
+                best_cut = (total_score, axis, best_pos)
+
+        if best_cut is None:
+            # 砖墙式错位拼贴无全局直通线时，仅对整页大块或明显 L 形粘连启用半分辨率 L1 归属兜底
+            if allow_l1_fallback and depth == 0 and len(seeds) >= 2:
+                ds = 0.5 if max(bw, bh) > 300 else 1.0
+                sw_s = max(16, int(round(bw * ds)))
+                sh_s = max(16, int(round(bh * ds)))
+                roi_s = cv2.resize(roi_mask, (sw_s, sh_s), interpolation=cv2.INTER_NEAREST) if ds < 1.0 else roi_mask
+                best_dist = np.full((sh_s, sw_s), np.inf, dtype=np.float32)
+                labels = np.zeros((sh_s, sw_s), dtype=np.int32)
+                for idx, sc in enumerate(seed_cnts_kept, 1):
+                    sm = np.full((sh_s, sw_s), 255, dtype=np.uint8)
+                    sc_s = np.int32(np.round(sc * ds)) if ds < 1.0 else sc
+                    cv2.drawContours(sm, [sc_s], -1, 0, thickness=-1)
+                    dist = cv2.distanceTransform(sm, cv2.DIST_L1, 3)
+                    closer = dist < best_dist
+                    best_dist[closer] = dist[closer]
+                    labels[closer] = idx
+                labels[roi_s == 0] = 0
+                if ds < 1.0:
+                    labels = cv2.resize(labels.astype(np.int32), (bw, bh), interpolation=cv2.INTER_NEAREST)
+                split_cnts = []
+                for idx in range(1, len(seed_cnts_kept) + 1):
+                    part = np.where(labels == idx, np.uint8(255), np.uint8(0))
+                    pcnts, _ = cv2.findContours(part, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                    if pcnts:
+                        biggest = max(pcnts, key=cv2.contourArea)
+                        if cv2.contourArea(biggest) >= min_contour_area:
+                            split_cnts.append(biggest)
+                if len(split_cnts) >= 2:
+                    return split_cnts
+            return None
+
+        _, axis, pos = best_cut
+        cut_mask = roi_mask.copy()
+        if axis == 0:
+            cut_mask[max(0, pos - 1):min(bh, pos + 2), :] = 0
+        else:
+            cut_mask[:, max(0, pos - 1):min(bw, pos + 2)] = 0
+
+        sub_cnts, _ = cv2.findContours(cut_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        valid_subs = [sc for sc in sub_cnts if cv2.contourArea(sc) >= min_contour_area]
+        if len(valid_subs) < 2:
+            return None
+
+        # 对拆出的每个子块递归检查是否仍包含多张照片
+        final_cnts = []
+        for sc in valid_subs:
+            sx, sy, sw, sh = cv2.boundingRect(sc)
+            sub_roi_mask = np.zeros((sh, sw), dtype=np.uint8)
+            sub_off = np.array([[[sx, sy]]], dtype=sc.dtype)
+            cv2.drawContours(sub_roi_mask, [sc - sub_off], -1, 255, thickness=-1)
+            sub_roi_gray = roi_gray[sy:sy + sh, sx:sx + sw]
+            deeper = ImageCropper._split_by_core_seeds(
+                sub_roi_mask, sub_roi_gray, core_thresh, bg_type, min_contour_area, depth + 1
+            )
+            if deeper is not None:
+                final_cnts.extend([dc + sub_off for dc in deeper])
+            else:
+                final_cnts.append(sc)
+        return final_cnts
+
+    @staticmethod
+    def detect_rects(thresh_img, min_area_pct, max_area_pct, padding, image_gray=None, bg_type="light", used_threshold=None):
         h, w = thresh_img.shape[:2]
         total_area = float(w * h)
         min_contour_area = total_area * (min_area_pct / 100.0)
         max_contour_area = total_area * (max_area_pct / 100.0)
 
-        contours, _ = cv2.findContours(thresh_img, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        raw_contours, _ = cv2.findContours(thresh_img, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        # 对疑似多图粘连的轮廓执行双阈值核心种子拆解 + 窄颈部自动拆分
+        contours = []
+        filtered_count = 0
+        for c in raw_contours:
+            c_area = cv2.contourArea(c)
+            if c_area < min_contour_area or c_area > max_contour_area:
+                filtered_count += 1
+                continue
+
+            r0 = cv2.minAreaRect(c)
+            r0_w, r0_h = r0[1]
+            r0_sol = c_area / max(1.0, r0_w * r0_h)
+            r0_ar = max(r0_w, r0_h) / max(1.0, min(r0_w, r0_h))
+            area_pct = (c_area / total_area) * 100.0
+
+            is_suspect_merged = (
+                c_area >= min_contour_area * 2.0
+                and (r0_sol < 0.84 or r0_ar > 2.15 or area_pct > 25.0)
+            )
+
+            splitted = None
+            if is_suspect_merged and image_gray is not None:
+                bx, by, bw, bh = cv2.boundingRect(c)
+                roi_mask = np.zeros((bh, bw), dtype=np.uint8)
+                offset = np.array([[[bx, by]]], dtype=c.dtype)
+                cv2.drawContours(roi_mask, [c - offset], -1, 255, thickness=-1)
+                roi_gray = image_gray[by:by + bh, bx:bx + bw]
+                base_th = int(used_threshold) if used_threshold is not None else ImageCropper.estimate_best_threshold(image_gray, bg_type)
+                core_th = max(110, base_th - 30) if bg_type == "light" else min(160, base_th + 30)
+                allow_l1 = (r0_sol < 0.78 or area_pct > 25.0)
+                sub_local = ImageCropper._split_by_core_seeds(
+                    roi_mask, roi_gray, core_th, bg_type, min_contour_area, allow_l1_fallback=allow_l1
+                )
+                if sub_local is not None:
+                    splitted = [sc + offset for sc in sub_local]
+
+            if splitted is not None:
+                # 若拆出的子块仍有低实心度粘连，继续用窄颈部拆分兜底
+                for sc in splitted:
+                    sr = cv2.minAreaRect(sc)
+                    sa = cv2.contourArea(sc)
+                    s_sol = sa / max(1.0, sr[1][0] * sr[1][1])
+                    s_ar = max(sr[1][0], sr[1][1]) / max(1.0, min(sr[1][0], sr[1][1]))
+                    if (s_sol < 0.82 or s_ar > 2.0) and sa >= min_contour_area * 2.0:
+                        contours.extend(ImageCropper._try_split_merged_contour(thresh_img, sc, min_contour_area))
+                    else:
+                        contours.append(sc)
+            elif is_suspect_merged:
+                contours.extend(ImageCropper._try_split_merged_contour(thresh_img, c, min_contour_area))
+            else:
+                contours.append(c)
 
         valid_rects = []
-        filtered_count = 0
 
         for c in contours:
-            # 快速面积预过滤，避免对海量微小噪点执行昂贵的 minAreaRect
             contour_area = cv2.contourArea(c)
             if contour_area < min_contour_area or contour_area > max_contour_area:
                 filtered_count += 1
@@ -614,7 +931,11 @@ class ImageCropper:
             rh = rotated_info["h"] * scale_y
             angle = float(rotated_info["angle"])
 
-            if rw < rh:
+            # 仅纠正 [-45°, 45°] 内的倾斜，绝不强行将竖版照片放倒旋转 90°
+            if angle > 45.0:
+                angle = angle - 90.0
+                rw, rh = rh, rw
+            elif angle < -45.0:
                 angle = angle + 90.0
                 rw, rh = rh, rw
 
