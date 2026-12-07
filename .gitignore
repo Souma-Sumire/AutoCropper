@@ -32,3 +32,9 @@ build/
 dist/
 *.spec
 
+# Rust 桌面端构建产物与大体积外部模型权重
+desktop/target/
+models/orientation_v2.onnx
+models/photo_obb.onnx
+
+

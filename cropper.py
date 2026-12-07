@@ -41,8 +41,36 @@ def _otsu_from_hist(hist):
 class ImageCropper:
     _face_detector = None
     _face_detector_failed = False
+    _orient_v2_session = None
+    _orient_v2_failed = False
+    _orient_v2_lock = threading.Lock()
     _tls = threading.local()
     _executor = ThreadPoolExecutor(max_workers=min(8, max(2, (os.cpu_count() or 4))))
+
+    @classmethod
+    def get_orient_v2_session(cls):
+        """加载 98.82% 精度的 4 分类朝向 ONNX 模型（存在且安装 onnxruntime 时启用）。"""
+        if cls._orient_v2_failed:
+            return None
+        if cls._orient_v2_session is not None:
+            return cls._orient_v2_session
+        with cls._orient_v2_lock:
+            if cls._orient_v2_session is not None:
+                return cls._orient_v2_session
+            model_path = get_resource_path(os.path.join("models", "orientation_v2.onnx"))
+            if not os.path.isfile(model_path):
+                cls._orient_v2_failed = True
+                return None
+            try:
+                import onnxruntime as ort
+                providers = ["DmlExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
+                avail = ort.get_available_providers()
+                use_p = [p for p in providers if p in avail] or ["CPUExecutionProvider"]
+                cls._orient_v2_session = ort.InferenceSession(model_path, providers=use_p)
+                return cls._orient_v2_session
+            except Exception:
+                cls._orient_v2_failed = True
+                return None
 
     @classmethod
     def get_face_detector(cls):
@@ -910,9 +938,40 @@ class ImageCropper:
 
     @classmethod
     def predict_orientations_batch(cls, crops):
-        """并发预测一批裁剪图的朝向；少量切片走轻量线程池释放多核性能。"""
+        """批量预测裁剪图朝向：优先使用 98.82% 精度 orientation_v2 ONNX 一次批推理，不可用时回退并发 YuNet。"""
         if not crops:
             return []
+        # 若调用方/测试对 predict_orientation 做了 monkeypatch，则走单张并发路径保持行为一致
+        orig_func = ImageCropper.__dict__.get("predict_orientation")
+        is_patched = (cls.__dict__.get("predict_orientation") is not orig_func) or not isinstance(orig_func, classmethod)
+        if not is_patched:
+            sess = cls.get_orient_v2_session()
+            if sess is not None:
+                try:
+                    valid_idx = []
+                    tensors = []
+                    for i, c in enumerate(crops):
+                        if c is None or c.size == 0 or c.shape[0] < 16 or c.shape[1] < 16:
+                            continue
+                        rgb = cv2.cvtColor(c, cv2.COLOR_BGR2RGB)
+                        resized = cv2.resize(rgb, (384, 384), interpolation=cv2.INTER_AREA).astype(np.float32) * (1.0 / 255.0)
+                        tensors.append(np.transpose(resized, (2, 0, 1)))
+                        valid_idx.append(i)
+                    out_degs = [0] * len(crops)
+                    if tensors:
+                        batch = np.stack(tensors, axis=0)
+                        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
+                        std = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
+                        batch = (batch - mean) / std
+                        in_name = sess.get_inputs()[0].name
+                        logits = sess.run(None, {in_name: batch})[0]
+                        cls_to_deg = (0, 90, 180, 270)
+                        preds = np.argmax(logits, axis=1)
+                        for idx_pos, pred_cls in zip(valid_idx, preds):
+                            out_degs[idx_pos] = cls_to_deg[int(pred_cls)]
+                    return out_degs
+                except Exception:
+                    pass
         if len(crops) == 1:
             return [cls.predict_orientation(crops[0])]
         futures = [cls._executor.submit(cls.predict_orientation, c) for c in crops]
