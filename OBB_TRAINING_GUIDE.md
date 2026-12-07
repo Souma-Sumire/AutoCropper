@@ -2,13 +2,11 @@
 
 本文档面向后续接手训练与集成的开发者或 AI，涵盖项目当前纯 Rust 独立桌面端架构、旋转框模型（`models/photo_obb.onnx`）的数据合成与训练导出契约、模型接入步骤、打包方式及关键避坑约束。
 
-## 项目架构（仅保留独立 `.exe` 桌面端）
+## 项目架构
 
-旧的 Python/Flask 浏览器启动方式已彻底移除，仓库目前仅保留纯 Rust 原生独立桌面端：
-
-- **桌面端源码**：位于 `desktop/`，基于 `tao` 与 `wry` 调用 Windows 系统自带 WebView2，双击即开独立窗口，不弹外部浏览器。
-- **前端界面源码**：`templates/index.html`、`static/css/style.css`、`static/js/app.js` 由 `desktop/src/server.rs` 在编译期通过 `include_str!` 直接内嵌进 `AutoCropper.exe`，运行时全内存处理无磁盘临时目录。
-- **GPU 推理引擎**：基于 `ort`（`load-dynamic` + `directml`），默认优先走 Windows DirectML GPU（兼容 NVIDIA / AMD / Intel 显卡），无可用 GPU 时自动回退 CPU。
+- **桌面端源码**：位于 `desktop/`，基于 `tao` 与 `wry` 渲染 Windows WebView2 桌面窗口。
+- **前端界面源码**：`templates/index.html`、`static/css/style.css`、`static/js/app.js` 由 `desktop/src/server.rs` 在编译期通过 `include_str!` 内嵌进 `AutoCropper.exe`，运行时全内存处理图像。
+- **GPU 推理引擎**：基于 `ort`（`load-dynamic` + `directml`），优先走 Windows DirectML GPU（兼容 NVIDIA / AMD / Intel 显卡），无可用 GPU 时回退 CPU。
 - **已接入的朝向模型**：`models/orientation_v2.onnx`（来源 HuggingFace `DuarteBarbosa/deep-image-orientation-detection` 的 `orientation_model_v2_0.9882.onnx`），输入动态 batch `[N, 3, 384, 384]` RGB（ImageNet 均值 `[0.485, 0.456, 0.406]`、标准差 `[0.229, 0.224, 0.225]`），输出 `[N, 4]` 对应需旋转 `0° / 90° / 180° / 270°`。权重体积较大已被 `.gitignore` 忽略，新环境需自行下载放入 `models/`。
 - **一键构建**：执行 `pwsh -NoProfile -File desktop/build_desktop.ps1` 产出完整便携目录 `dist/AutoCropper/AutoCropper.exe`。
 
