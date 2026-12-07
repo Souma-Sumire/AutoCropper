@@ -20,7 +20,7 @@ rfd = "0.15"
 zip = { version = "2", default-features = false }
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
-ort = { version = "2.0.0-rc.9", default-features = false, features = ["load-dynamic"] }
+ort = { version = "2.0.0-rc.9", default-features = false, features = ["load-dynamic", "directml"] }
 url = "2"
 
 [profile.release]

@@ -6,6 +6,7 @@ $OutDir = Join-Path $RepoRoot "dist\AutoCropper"
 Push-Location $DesktopDir
 try {
     cargo build --release
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location
 }

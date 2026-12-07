@@ -1,5 +1,6 @@
 use image::{imageops::FilterType, RgbImage};
 use ort::environment::Environment;
+use ort::ep;
 use ort::session::Session;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 struct OrientEngine {
     _env: Environment,
     session: Mutex<Session>,
+    provider: &'static str,
 }
 
 static ENGINE: OnceLock<Option<OrientEngine>> = OnceLock::new();
@@ -81,15 +83,31 @@ fn init_engine() -> Option<OrientEngine> {
     };
 
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    let session = Session::builder(&env)
+    // 优先启用 Windows DirectML GPU 加速（支持 NVIDIA/AMD/Intel 显卡），不可用时平滑回退 CPU
+    let dml_ep = ep::DirectML::default()
+        .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
+        .build();
+    let (session, provider) = match Session::builder(&env)
         .ok()?
-        .with_intra_threads(threads)
-        .ok()?
-        .commit_from_file(&model_path)
-        .ok()?;
+        .with_execution_providers([dml_ep])
+        .ok()
+        .and_then(|mut b| b.commit_from_file(&model_path).ok())
+    {
+        Some(s) => (s, "DirectML GPU"),
+        None => {
+            let s = Session::builder(&env)
+                .ok()?
+                .with_intra_threads(threads)
+                .ok()?
+                .commit_from_file(&model_path)
+                .ok()?;
+            (s, "CPU")
+        }
+    };
     Some(OrientEngine {
         _env: env,
         session: Mutex::new(session),
+        provider,
     })
 }
 
@@ -182,11 +200,10 @@ pub fn predict_orientations_batch(crops: &[RgbImage]) -> Vec<i32> {
     crops.iter().map(heuristic_orientation).collect()
 }
 
-pub fn engine_status() -> &'static str {
-    if ENGINE.get_or_init(init_engine).is_some() {
-        "orientation_v2.onnx (ONNX Runtime)"
-    } else {
-        "heuristic fallback"
+pub fn engine_status() -> String {
+    match ENGINE.get_or_init(init_engine) {
+        Some(eng) => format!("orientation_v2.onnx ({})", eng.provider),
+        None => "heuristic fallback".to_string(),
     }
 }
 
