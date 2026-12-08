@@ -391,7 +391,10 @@ def prepare_dataset(synth_train: int, synth_val: int, seed: int = 42) -> Path:
                     stem = f"synth_{split}_{idx:05d}"
                     imwrite_unicode(DATASET_DIR / "images" / split / f"{stem}.jpg", page)
                     save_obb_labels(DATASET_DIR / "labels" / split / f"{stem}.txt", lbls)
-                print(f"[数据合成] {split} 集已生成 {count} 张扫描页")
+                    done = idx + 1
+                    if done % 50 == 0 or done == count:
+                        print(f"[数据合成] {split} 集进度: {done}/{count}", flush=True)
+                print(f"[数据合成] {split} 集已完成 {count} 张扫描页", flush=True)
 
     yaml_path = DATASET_DIR / "dataset_obb.yaml"
     yaml_cfg = {
