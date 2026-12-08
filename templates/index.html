@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>AutoCropper - 智能图像批量裁剪工作台</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=4.4">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.5">
 </head>
 <body>
     <div class="workbench-layout">
@@ -111,22 +111,11 @@
             </div>
 
             <div class="tool-grid">
-                <button id="restoreObbBtn" class="btn-tool" type="button" disabled>恢复识别</button>
+                <button id="restoreObbBtn" class="btn-tool" type="button" disabled>全部恢复识别</button>
                 <button id="reDetectBtn" class="btn-tool" type="button">重新检测</button>
             </div>
+            <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>当前框恢复自动识别</button>
             <button id="syncParamsBtn" class="btn-tool btn-tool-full" type="button" disabled>同步参数至全部</button>
-
-            <div class="inspector-section">
-                <div class="section-header">
-                    <span>选框编辑</span>
-                </div>
-                <div class="tool-grid">
-                    <button id="undoBtn" class="btn-tool" type="button" disabled>撤销</button>
-                    <button id="redoBtn" class="btn-tool" type="button" disabled>重做</button>
-                </div>
-                <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>还原选中框</button>
-                <button id="deleteSelectedCropBtn" class="btn-ghost-danger btn-tool-full" type="button" disabled>删除选中框</button>
-            </div>
 
             <div class="inspector-section">
                 <div class="section-header">
@@ -135,7 +124,7 @@
                 <div class="shortcut-grid">
                     <div class="sc-cell"><kbd>中键 / 空格</kbd><span>平移画布</span></div>
                     <div class="sc-cell"><kbd>R</kbd><span>适配视图</span></div>
-                    <div class="sc-cell"><kbd>Shift+R</kbd><span>还原选中框</span></div>
+                    <div class="sc-cell"><kbd>Shift+R</kbd><span>当前框恢复自动识别</span></div>
                     <div class="sc-cell"><kbd>PgUp / PgDn</kbd><span>切换图片</span></div>
                     <div class="sc-cell"><kbd>M</kbd><span>合并选中框</span></div>
                     <div class="sc-cell"><kbd>Ctrl+拖动</kbd><span>新建选框</span></div>
@@ -226,6 +215,6 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=4.4"></script>
+    <script src="/static/js/app.js?v=4.5"></script>
 </body>
 </html>

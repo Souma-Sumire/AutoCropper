@@ -67,10 +67,7 @@ const paddingNum = document.getElementById('paddingNum');
 const restoreObbBtn = document.getElementById('restoreObbBtn');
 const reDetectBtn = document.getElementById('reDetectBtn');
 const syncParamsBtn = document.getElementById('syncParamsBtn');
-const undoBtn = document.getElementById('undoBtn');
-const redoBtn = document.getElementById('redoBtn');
 const resetSelectedCropBtn = document.getElementById('resetSelectedCropBtn');
-const deleteSelectedCropBtn = document.getElementById('deleteSelectedCropBtn');
 
 const consoleToggle = document.getElementById('consoleToggle');
 const consoleDrawer = document.getElementById('consoleDrawer');
@@ -1108,17 +1105,8 @@ function bindInspectorEvents() {
         });
     }
 
-    if (undoBtn) {
-        undoBtn.addEventListener('click', () => undo());
-    }
-    if (redoBtn) {
-        redoBtn.addEventListener('click', () => redo());
-    }
     if (resetSelectedCropBtn) {
         resetSelectedCropBtn.addEventListener('click', () => resetSelectedCropsToObb());
-    }
-    if (deleteSelectedCropBtn) {
-        deleteSelectedCropBtn.addEventListener('click', () => deleteSelectedCrop());
     }
 
     if (resetViewBtn) {
@@ -1289,15 +1277,11 @@ function canResetSelectedCrops(fileData) {
 
 function updateInspectorActionStates() {
     const fileData = (currentFileId && filesMap[currentFileId]) ? filesMap[currentFileId] : null;
-    const selCount = fileData ? getSelectedCropIndices(fileData).length : 0;
     const fileCount = Object.keys(filesMap).length;
 
     if (restoreObbBtn) restoreObbBtn.disabled = !fileData || !isFileModifiedFromInitial(fileData);
     if (syncParamsBtn) syncParamsBtn.disabled = !fileData || fileCount <= 1;
-    if (undoBtn) undoBtn.disabled = !fileData || !fileData.undoStack || fileData.undoStack.length === 0;
-    if (redoBtn) redoBtn.disabled = !fileData || !fileData.redoStack || fileData.redoStack.length === 0;
     if (resetSelectedCropBtn) resetSelectedCropBtn.disabled = !fileData || !canResetSelectedCrops(fileData);
-    if (deleteSelectedCropBtn) deleteSelectedCropBtn.disabled = selCount === 0;
 }
 
 function restoreInitialObbRects(fileId = currentFileId) {
