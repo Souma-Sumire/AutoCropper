@@ -39,11 +39,13 @@ const statusToast = document.getElementById('statusToast');
 let lastExportDirectory = localStorage.getItem('autocropper_last_export_dir') || '';
 
 // DOM 节点 - 中间单页聚焦工作区与右侧唯一检查器
+const workbenchLayout = document.getElementById('workbenchLayout');
 const canvasViewport = document.getElementById('canvasViewport');
 const workspaceView = document.getElementById('workspaceView');
 const workspaceFileName = document.getElementById('workspaceFileName');
 const workspaceFileDim = document.getElementById('workspaceFileDim');
 const workspaceFilePager = document.getElementById('workspaceFilePager');
+const zoomLevelBtn = document.getElementById('zoomLevelBtn');
 const resetViewBtn = document.getElementById('resetViewBtn');
 const prevFileBtn = document.getElementById('prevFileBtn');
 const nextFileBtn = document.getElementById('nextFileBtn');
@@ -756,9 +758,14 @@ if (clearAllBtn) {
         currentFileId = null;
         renderFileList();
         updateBatchSummary();
+        if (workbenchLayout) workbenchLayout.classList.add('is-empty');
         if (workspaceView) workspaceView.style.display = 'none';
         if (panelRight) panelRight.style.display = 'none';
         if (draftIndicator) draftIndicator.style.display = 'none';
+        if (consoleDrawer) {
+            isConsoleOpen = false;
+            consoleDrawer.style.display = 'none';
+        }
         if (dropZone) dropZone.style.display = 'block';
         setExportBusy(false);
         log('已清空所有图片数据并释放本地临时缓存。');
@@ -976,12 +983,14 @@ function renderFileList() {
 function renderWorkspaceHeader() {
     const sortedIds = getSortedFileIds();
     if (sortedIds.length === 0 || !currentFileId || !filesMap[currentFileId]) {
+        if (workbenchLayout) workbenchLayout.classList.add('is-empty');
         if (workspaceView) workspaceView.style.display = 'none';
         if (panelRight) panelRight.style.display = 'none';
         if (dropZone) dropZone.style.display = 'block';
         return;
     }
 
+    if (workbenchLayout) workbenchLayout.classList.remove('is-empty');
     if (dropZone) dropZone.style.display = 'none';
     if (workspaceView) workspaceView.style.display = 'flex';
     if (panelRight) panelRight.style.display = 'flex';
@@ -1109,6 +1118,19 @@ function bindInspectorEvents() {
         resetSelectedCropBtn.addEventListener('click', () => resetSelectedCropsToObb());
     }
 
+    if (zoomLevelBtn) {
+        zoomLevelBtn.addEventListener('click', () => {
+            if (!currentFileId || !filesMap[currentFileId]) return;
+            const img = filesMap[currentFileId]._cachedImg;
+            if (!img) return;
+            if (Math.abs(viewScale - 1) < 0.02) {
+                resetCanvasView(img);
+                drawCanvas(currentFileId);
+            } else {
+                setCanvasZoomCentered(1);
+            }
+        });
+    }
     if (resetViewBtn) {
         resetViewBtn.addEventListener('click', () => {
             if (!currentFileId || !filesMap[currentFileId]) return;
@@ -1138,6 +1160,7 @@ function syncInspectorControls(params) {
 
 function selectFile(fileId, shouldScroll = false) {
     if (!filesMap[fileId]) return;
+    flushPendingNudge();
     currentFileId = fileId;
     const fileData = filesMap[fileId];
 
@@ -1598,7 +1621,11 @@ function renderCropPreviews(targetFileId) {
             `;
             item.addEventListener('click', (e) => {
                 e.stopPropagation();
-                selectCrop(index, e.shiftKey || e.ctrlKey || e.metaKey);
+                if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+                    selectCropRange(index);
+                } else {
+                    selectCrop(index, e.ctrlKey || e.metaKey);
+                }
             });
 
             newItems.push(item);
@@ -1624,10 +1651,12 @@ function selectCrop(index, isMulti = false) {
     if (isMulti) {
         if (fileData.selectedCropIndices.has(index)) {
             fileData.selectedCropIndices.delete(index);
+            const remaining = Array.from(fileData.selectedCropIndices);
+            fileData.selectedCropIndex = remaining.length > 0 ? remaining[remaining.length - 1] : -1;
         } else {
             fileData.selectedCropIndices.add(index);
+            fileData.selectedCropIndex = index;
         }
-        fileData.selectedCropIndex = index;
     } else {
         fileData.selectedCropIndices.clear();
         fileData.selectedCropIndices.add(index);
@@ -1640,6 +1669,85 @@ function selectCrop(index, isMulti = false) {
     drawCanvas(currentFileId);
     updateCropSelectionVisuals(currentFileId);
     updateInspectorActionStates();
+}
+
+function selectCropRange(endIndex) {
+    if (!currentFileId || !filesMap[currentFileId]) return;
+    const fileData = filesMap[currentFileId];
+    const rects = fileData.rects || [];
+    if (endIndex < 0 || endIndex >= rects.length) return;
+    const anchor = (fileData.selectedCropIndex >= 0 && fileData.selectedCropIndex < rects.length)
+        ? fileData.selectedCropIndex
+        : endIndex;
+    const start = Math.min(anchor, endIndex);
+    const end = Math.max(anchor, endIndex);
+    if (!fileData.selectedCropIndices) fileData.selectedCropIndices = new Set();
+    fileData.selectedCropIndices.clear();
+    for (let i = start; i <= end; i++) {
+        fileData.selectedCropIndices.add(i);
+    }
+    fileData.selectedCropIndex = endIndex;
+    drawCanvas(currentFileId);
+    updateCropSelectionVisuals(currentFileId);
+    updateInspectorActionStates();
+}
+
+function deselectAllCrops() {
+    if (!currentFileId || !filesMap[currentFileId]) return;
+    const fileData = filesMap[currentFileId];
+    if (!fileData.selectedCropIndices || (fileData.selectedCropIndices.size === 0 && fileData.selectedCropIndex === -1)) return;
+    fileData.selectedCropIndices.clear();
+    fileData.selectedCropIndex = -1;
+    drawCanvas(currentFileId);
+    updateCropSelectionVisuals(currentFileId);
+    updateInspectorActionStates();
+}
+
+function cycleSelectedCrop(delta) {
+    if (!currentFileId || !filesMap[currentFileId]) return;
+    const fileData = filesMap[currentFileId];
+    const rects = fileData.rects || [];
+    if (rects.length === 0) return;
+    let nextIdx;
+    if (fileData.selectedCropIndex < 0 || fileData.selectedCropIndex >= rects.length) {
+        nextIdx = delta >= 0 ? 0 : rects.length - 1;
+    } else {
+        nextIdx = (fileData.selectedCropIndex + delta + rects.length) % rects.length;
+    }
+    selectCrop(nextIdx, false);
+}
+
+function duplicateSelectedCrops() {
+    if (!currentFileId || !filesMap[currentFileId]) return;
+    flushPendingNudge();
+    const fileData = filesMap[currentFileId];
+    const selIndices = getSelectedCropIndices(fileData);
+    if (selIndices.length === 0) return;
+
+    pushUndoState(currentFileId);
+    const newIndices = [];
+    const offset = 20;
+    const maxW = fileData.width || 10000;
+    const maxH = fileData.height || 10000;
+
+    selIndices.forEach(idx => {
+        const src = fileData.rects[idx];
+        if (!src) return;
+        const copy = JSON.parse(JSON.stringify(src));
+        delete copy._obbId;
+        const hInfo = getTransformHandles(copy);
+        const nextCx = Math.min(maxW - 10, hInfo.cx + offset);
+        const nextCy = Math.min(maxH - 10, hInfo.cy + offset);
+        updateRectFromParams(copy, nextCx, nextCy, hInfo.w, hInfo.h, hInfo.angle);
+        fileData.rects.push(copy);
+        newIndices.push(fileData.rects.length - 1);
+    });
+
+    fileData.selectedCropIndices = new Set(newIndices);
+    fileData.selectedCropIndex = newIndices[newIndices.length - 1];
+    updateFileUiAfterRectsChange();
+    showToast(`已复制 ${newIndices.length} 个选框 (Ctrl+J)`);
+    log(`[${fileData.name}] 已复制 ${newIndices.length} 个选框。`);
 }
 
 const MAX_UNDO_STACK = 40;
@@ -1674,6 +1782,7 @@ function pushUndoState(fileId, snapshot) {
 
 function undo() {
     if (!currentFileId || !filesMap[currentFileId]) return;
+    flushPendingNudge();
     const fileData = filesMap[currentFileId];
     if (!fileData.undoStack || fileData.undoStack.length === 0) {
         log(`[${fileData.name}] 无可撤销操作`);
@@ -1703,6 +1812,7 @@ function undo() {
 
 function redo() {
     if (!currentFileId || !filesMap[currentFileId]) return;
+    flushPendingNudge();
     const fileData = filesMap[currentFileId];
     if (!fileData.redoStack || fileData.redoStack.length === 0) {
         log(`[${fileData.name}] 无可重做操作`);
@@ -1798,7 +1908,7 @@ function mergeSelectedCrops() {
 
     const selIndices = Array.from(fileData.selectedCropIndices || []).sort((a, b) => a - b);
     if (selIndices.length < 2) {
-        log(`[${fileData.name}] 请按住 Shift 至少选择 2 个框后再执行合并。`);
+        log(`[${fileData.name}] 请按住 Ctrl 至少选择 2 个框后再执行合并。`);
         return;
     }
 
@@ -2012,6 +2122,30 @@ function fitMainCanvasSize() {
     return rect;
 }
 
+function updateZoomLabel() {
+    if (zoomLevelBtn) {
+        zoomLevelBtn.textContent = `${Math.round((viewScale || 1) * 100)}%`;
+    }
+}
+
+function setCanvasZoomCentered(targetScale) {
+    if (!currentFileId || !filesMap[currentFileId] || !canvasBox) return;
+    const rect = canvasBox.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nextScale = Math.max(0.05, Math.min(20, targetScale));
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    viewX = cx - (cx - viewX) * (nextScale / (viewScale || 1));
+    viewY = cy - (cy - viewY) * (nextScale / (viewScale || 1));
+    viewScale = nextScale;
+    viewIsAutoFit = false;
+    drawCanvas(currentFileId);
+}
+
+function zoomCanvasBy(factor) {
+    setCanvasZoomCentered((viewScale || 1) * factor);
+}
+
 function resetCanvasView(img) {
     if (!img || !canvasBox) return;
     const rect = canvasBox.getBoundingClientRect();
@@ -2023,6 +2157,7 @@ function resetCanvasView(img) {
     viewX = (rect.width - img.width * viewScale) / 2;
     viewY = (rect.height - img.height * viewScale) / 2;
     viewIsAutoFit = true;
+    updateZoomLabel();
 }
 
 function getEdgeSnap(x, y) {
@@ -2041,47 +2176,61 @@ function hitTest(mx, my, fileId, canvas) {
     const fileData = filesMap[fid];
     const rects = fileData.rects || [];
 
-    const targetCanvas = canvas || mainCanvas;
     const s = viewScale || 1;
     const handleRadius = 12 / s;
     const rotateMargin = 28 / s;
 
-    const selIdx = fileData.selectedCropIndex;
-    if (selIdx >= 0 && selIdx < rects.length) {
-        const selRect = rects[selIdx];
-        const hInfo = getTransformHandles(selRect);
+    // 优先检测所有已选中框（主选框最先），保证多选时每个选中框的控制手柄与旋转区都可交互
+    const selSet = fileData.selectedCropIndices || new Set();
+    const selectedOrder = [];
+    if (fileData.selectedCropIndex >= 0 && fileData.selectedCropIndex < rects.length && selSet.has(fileData.selectedCropIndex)) {
+        selectedOrder.push(fileData.selectedCropIndex);
+    }
+    Array.from(selSet).reverse().forEach(idx => {
+        if (idx >= 0 && idx < rects.length && !selectedOrder.includes(idx)) {
+            selectedOrder.push(idx);
+        }
+    });
 
+    const selectedInfos = selectedOrder.map(idx => ({ idx, info: getTransformHandles(rects[idx]) }));
+
+    // 1. 优先命中任意选中框的 8 个控制手柄
+    for (const { idx, info } of selectedInfos) {
         for (let i = 0; i < 8; i++) {
-            const hp = hInfo.handles[i];
-            const dist = Math.hypot(mx - hp[0], my - hp[1]);
-            if (dist <= handleRadius) {
-                return { type: 'handle', index: i, info: hInfo, rectIndex: selIdx };
+            const hp = info.handles[i];
+            if (Math.hypot(mx - hp[0], my - hp[1]) <= handleRadius) {
+                return { type: 'handle', index: i, info, rectIndex: idx };
             }
-        }
-
-        const dx = mx - hInfo.cx;
-        const dy = my - hInfo.cy;
-        const lx = dx * hInfo.u_w[0] + dy * hInfo.u_w[1];
-        const ly = dx * hInfo.u_h[0] + dy * hInfo.u_h[1];
-        const halfW = hInfo.w / 2;
-        const halfH = hInfo.h / 2;
-
-        const isInside = Math.abs(lx) <= halfW && Math.abs(ly) <= halfH;
-        if (isInside) {
-            return { type: 'inside', info: hInfo, rectIndex: selIdx };
-        }
-
-        const distOutsideX = Math.max(0, Math.abs(lx) - halfW);
-        const distOutsideY = Math.max(0, Math.abs(ly) - halfH);
-        const distToBox = Math.hypot(distOutsideX, distOutsideY);
-
-        if (distToBox <= rotateMargin) {
-            return { type: 'rotate', info: hInfo, rectIndex: selIdx, cx: hInfo.cx, cy: hInfo.cy };
         }
     }
 
+    // 2. 命中任意选中框内部（优先于相邻选中框的旋转外圈）
+    for (const { idx, info } of selectedInfos) {
+        const dx = mx - info.cx;
+        const dy = my - info.cy;
+        const lx = dx * info.u_w[0] + dy * info.u_w[1];
+        const ly = dx * info.u_h[0] + dy * info.u_h[1];
+        if (Math.abs(lx) <= info.w / 2 && Math.abs(ly) <= info.h / 2) {
+            return { type: 'inside', info, rectIndex: idx };
+        }
+    }
+
+    // 3. 命中任意选中框的旋转外圈
+    for (const { idx, info } of selectedInfos) {
+        const dx = mx - info.cx;
+        const dy = my - info.cy;
+        const lx = dx * info.u_w[0] + dy * info.u_w[1];
+        const ly = dx * info.u_h[0] + dy * info.u_h[1];
+        const distOutsideX = Math.max(0, Math.abs(lx) - info.w / 2);
+        const distOutsideY = Math.max(0, Math.abs(ly) - info.h / 2);
+        if (Math.hypot(distOutsideX, distOutsideY) <= rotateMargin) {
+            return { type: 'rotate', info, rectIndex: idx, cx: info.cx, cy: info.cy };
+        }
+    }
+
+    // 4. 命中未选中的其他框
     for (let idx = rects.length - 1; idx >= 0; idx--) {
-        if (idx === selIdx) continue;
+        if (selSet.has(idx)) continue;
         const rInfo = getTransformHandles(rects[idx]);
         const dx = mx - rInfo.cx;
         const dy = my - rInfo.cy;
@@ -2119,6 +2268,7 @@ function getHandleCursor(info, handleIndex) {
 
 function handleCanvasMouseDown(e, fileId, canvas) {
     if (e.button !== 0 || !filesMap[fileId]) return;
+    flushPendingNudge();
     const fileData = filesMap[fileId];
     const { x, y } = getCanvasCoords(canvas, e);
     const hit = hitTest(x, y, fileId, canvas);
@@ -2134,8 +2284,8 @@ function handleCanvasMouseDown(e, fileId, canvas) {
 
     if (!fileData.selectedCropIndices) fileData.selectedCropIndices = new Set();
 
-    // 1. Alt + 拖拽：新建排除区
-    if (isAlt) {
+    // 1. Alt + 拖动（非手柄处）：新建排除区；点在手柄上按 Alt 留给中心对称缩放
+    if (isAlt && hit.type !== 'handle') {
         e.preventDefault();
         transformState = {
             mode: 'drawing_new',
@@ -2150,14 +2300,32 @@ function handleCanvasMouseDown(e, fileId, canvas) {
         return;
     }
 
-    // 2. Ctrl + 拖拽：新建有效裁剪框（只有按住 Ctrl 才可以框选创建新框）
+    // 2. Ctrl + 点击已有框：切换多选；Ctrl + 空白区拖动：新建有效选框
     if (isCtrl) {
         e.preventDefault();
+        if (hit.type === 'inside' || hit.type === 'other_rect') {
+            const clickedIdx = hit.rectIndex;
+            if (fileData.selectedCropIndices.has(clickedIdx)) {
+                fileData.selectedCropIndices.delete(clickedIdx);
+                const remaining = Array.from(fileData.selectedCropIndices);
+                fileData.selectedCropIndex = remaining.length > 0 ? remaining[remaining.length - 1] : -1;
+            } else {
+                fileData.selectedCropIndices.add(clickedIdx);
+                fileData.selectedCropIndex = clickedIdx;
+            }
+            drawCanvas(fileId);
+            updateCropSelectionVisuals(fileId);
+            updateInspectorActionStates();
+            transformState = { mode: 'none' };
+            return;
+        }
+
         if (fileData.selectedCropIndices.size > 0) {
             fileData.selectedCropIndices.clear();
             fileData.selectedCropIndex = -1;
             drawCanvas(fileId);
             updateCropSelectionVisuals(fileId);
+            updateInspectorActionStates();
         }
         transformState = {
             mode: 'drawing_new',
@@ -2172,9 +2340,10 @@ function handleCanvasMouseDown(e, fileId, canvas) {
         return;
     }
 
-    // 3. 正常操作：调节控制点、旋转手柄、移动已有框
+    // 3. 正常操作：调节控制点、旋转手柄、移动已有框、空白区左键平移画布
     if (hit.type === 'handle') {
         e.preventDefault();
+        fileData.selectedCropIndex = hit.rectIndex;
         transformState = {
             mode: 'resizing',
             handleIndex: hit.index,
@@ -2187,6 +2356,7 @@ function handleCanvasMouseDown(e, fileId, canvas) {
         };
     } else if (hit.type === 'rotate') {
         e.preventDefault();
+        fileData.selectedCropIndex = hit.rectIndex;
         transformState = {
             mode: 'rotating',
             startX: x,
@@ -2199,26 +2369,22 @@ function handleCanvasMouseDown(e, fileId, canvas) {
     } else if (hit.type === 'inside' || hit.type === 'other_rect') {
         e.preventDefault();
         const clickedIdx = hit.rectIndex;
+        let pendingSingleSelectIdx = -1;
 
-        if (isShift) {
-            if (fileData.selectedCropIndices.has(clickedIdx)) {
-                fileData.selectedCropIndices.delete(clickedIdx);
-                const remaining = Array.from(fileData.selectedCropIndices);
-                fileData.selectedCropIndex = remaining.length > 0 ? remaining[remaining.length - 1] : -1;
-            } else {
-                fileData.selectedCropIndices.add(clickedIdx);
-                fileData.selectedCropIndex = clickedIdx;
-            }
+        if (!fileData.selectedCropIndices.has(clickedIdx)) {
+            fileData.selectedCropIndices.clear();
+            fileData.selectedCropIndices.add(clickedIdx);
+            fileData.selectedCropIndex = clickedIdx;
         } else {
-            if (!fileData.selectedCropIndices.has(clickedIdx)) {
-                fileData.selectedCropIndices.clear();
-                fileData.selectedCropIndices.add(clickedIdx);
-                fileData.selectedCropIndex = clickedIdx;
+            fileData.selectedCropIndex = clickedIdx;
+            if (fileData.selectedCropIndices.size > 1) {
+                pendingSingleSelectIdx = clickedIdx;
             }
         }
 
         drawCanvas(fileId);
         updateCropSelectionVisuals(fileId);
+        updateInspectorActionStates();
 
         const initialMulti = {};
         fileData.selectedCropIndices.forEach(idx => {
@@ -2235,6 +2401,7 @@ function handleCanvasMouseDown(e, fileId, canvas) {
             rectIndex: fileData.selectedCropIndex,
             initialHandles: getTransformHandles(fileData.rects[fileData.selectedCropIndex]),
             initialMultiRects: initialMulti,
+            pendingSingleSelectIdx,
             pendingSnapshot,
             hasModified: false
         };
@@ -2251,14 +2418,18 @@ function handleCanvasMouseDown(e, fileId, canvas) {
                 hasModified: false
             };
         } else {
-            // 普通无修饰键单击空白处：仅取消选择，严禁直接新建框选
-            if (fileData.selectedCropIndices.size > 0) {
-                fileData.selectedCropIndices.clear();
-                fileData.selectedCropIndex = -1;
-                drawCanvas(fileId);
-                updateCropSelectionVisuals(fileId);
-            }
-            transformState = { mode: 'none' };
+            // 无修饰键左键拖动非框体区：平移画布；若仅单击未拖动则取消选中
+            e.preventDefault();
+            transformState = {
+                mode: 'pan',
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                startViewX: viewX,
+                startViewY: viewY,
+                deselectOnClick: true,
+                hasMoved: false
+            };
+            canvas.style.cursor = 'grabbing';
         }
     }
 }
@@ -2321,16 +2492,18 @@ function bindCanvasEvents(canvas) {
 
         if (transformState.mode === 'none') {
             const hit = hitTest(x, y, currentFileId, canvas);
-            if (e.ctrlKey || e.metaKey || e.altKey) {
-                canvas.style.cursor = 'crosshair';
-            } else if (hit.type === 'handle') {
+            if (hit.type === 'handle') {
                 canvas.style.cursor = getHandleCursor(hit.info, hit.index);
+            } else if (e.altKey) {
+                canvas.style.cursor = 'crosshair';
+            } else if (e.ctrlKey || e.metaKey) {
+                canvas.style.cursor = (hit.type === 'inside' || hit.type === 'other_rect') ? 'pointer' : 'crosshair';
             } else if (hit.type === 'rotate') {
                 canvas.style.cursor = getRotateCursor();
             } else if (hit.type === 'inside' || hit.type === 'other_rect') {
                 canvas.style.cursor = 'move';
             } else {
-                canvas.style.cursor = 'default';
+                canvas.style.cursor = e.shiftKey ? 'crosshair' : 'grab';
             }
         }
     });
@@ -2350,10 +2523,18 @@ window.addEventListener('mousemove', (e) => {
     const targetCanvas = activeCanvas || mainCanvas;
 
     if (transformState.mode === 'pan') {
-        targetCanvas.style.cursor = 'grabbing';
-        viewX = transformState.startViewX + (e.clientX - transformState.startClientX);
-        viewY = transformState.startViewY + (e.clientY - transformState.startClientY);
-        drawCanvas(currentFileId);
+        const moveDx = e.clientX - transformState.startClientX;
+        const moveDy = e.clientY - transformState.startClientY;
+        if (!transformState.hasMoved && Math.hypot(moveDx, moveDy) > 3) {
+            transformState.hasMoved = true;
+            viewIsAutoFit = false;
+        }
+        if (transformState.hasMoved || !transformState.deselectOnClick) {
+            targetCanvas.style.cursor = 'grabbing';
+            viewX = transformState.startViewX + moveDx;
+            viewY = transformState.startViewY + moveDy;
+            drawCanvas(currentFileId);
+        }
         return;
     }
 
@@ -2363,8 +2544,16 @@ window.addEventListener('mousemove', (e) => {
     if (transformState.mode === 'moving') {
         targetCanvas.style.cursor = 'move';
         const snapped = getEdgeSnap(x, y, isCtrlPressed);
-        const dx = snapped.x - transformState.startX;
-        const dy = snapped.y - transformState.startY;
+        let dx = snapped.x - transformState.startX;
+        let dy = snapped.y - transformState.startY;
+        if (e.shiftKey) {
+            if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+            else dx = 0;
+        }
+
+        if (Math.hypot(dx, dy) > 0.5) {
+            transformState.hasModified = true;
+        }
 
         if (transformState.initialMultiRects) {
             Object.keys(transformState.initialMultiRects).forEach(idxStr => {
@@ -2382,7 +2571,6 @@ window.addEventListener('mousemove', (e) => {
                 updateRectFromParams(rect, init.cx + dx, init.cy + dy, init.w, init.h, init.angle);
             }
         }
-        transformState.hasModified = true;
         drawCanvas(currentFileId);
     } else if (transformState.mode === 'resizing') {
         targetCanvas.style.cursor = getHandleCursor(transformState.initialHandles, transformState.handleIndex);
@@ -2398,6 +2586,8 @@ window.addEventListener('mousemove', (e) => {
             const hIdx = transformState.handleIndex;
             const proj_w = dx * init.u_w[0] + dy * init.u_w[1];
             const proj_h = dx * init.u_h[0] + dy * init.u_h[1];
+            const isAltCenter = e.altKey;
+            const scaleMul = isAltCenter ? 2 : 1;
 
             let new_w = init.w;
             let new_h = init.h;
@@ -2407,57 +2597,73 @@ window.addEventListener('mousemove', (e) => {
             let new_cy = init.cy;
 
             if (hIdx === 2) {
-                new_w = Math.max(15, init.w + proj_w);
-                new_h = Math.max(15, init.h + proj_h);
+                new_w = Math.max(15, init.w + proj_w * scaleMul);
+                new_h = Math.max(15, init.h + proj_h * scaleMul);
                 if (e.shiftKey) new_h = Math.max(15, new_w * (init.h / init.w));
-                delta_w = new_w - init.w;
-                delta_h = new_h - init.h;
-                new_cx = init.cx + (delta_w * init.u_w[0] + delta_h * init.u_h[0]) * 0.5;
-                new_cy = init.cy + (delta_w * init.u_w[1] + delta_h * init.u_h[1]) * 0.5;
+                if (!isAltCenter) {
+                    delta_w = new_w - init.w;
+                    delta_h = new_h - init.h;
+                    new_cx = init.cx + (delta_w * init.u_w[0] + delta_h * init.u_h[0]) * 0.5;
+                    new_cy = init.cy + (delta_w * init.u_w[1] + delta_h * init.u_h[1]) * 0.5;
+                }
             } else if (hIdx === 0) {
-                new_w = Math.max(15, init.w - proj_w);
-                new_h = Math.max(15, init.h - proj_h);
+                new_w = Math.max(15, init.w - proj_w * scaleMul);
+                new_h = Math.max(15, init.h - proj_h * scaleMul);
                 if (e.shiftKey) new_h = Math.max(15, new_w * (init.h / init.w));
-                delta_w = new_w - init.w;
-                delta_h = new_h - init.h;
-                new_cx = init.cx - (delta_w * init.u_w[0] + delta_h * init.u_h[0]) * 0.5;
-                new_cy = init.cy - (delta_w * init.u_w[1] + delta_h * init.u_h[1]) * 0.5;
+                if (!isAltCenter) {
+                    delta_w = new_w - init.w;
+                    delta_h = new_h - init.h;
+                    new_cx = init.cx - (delta_w * init.u_w[0] + delta_h * init.u_h[0]) * 0.5;
+                    new_cy = init.cy - (delta_w * init.u_w[1] + delta_h * init.u_h[1]) * 0.5;
+                }
             } else if (hIdx === 1) {
-                new_w = Math.max(15, init.w - proj_w);
-                new_h = Math.max(15, init.h + proj_h);
+                new_w = Math.max(15, init.w - proj_w * scaleMul);
+                new_h = Math.max(15, init.h + proj_h * scaleMul);
                 if (e.shiftKey) new_h = Math.max(15, new_w * (init.h / init.w));
-                delta_w = new_w - init.w;
-                delta_h = new_h - init.h;
-                new_cx = init.cx + (-delta_w * init.u_w[0] + delta_h * init.u_h[0]) * 0.5;
-                new_cy = init.cy + (-delta_w * init.u_w[1] + delta_h * init.u_h[1]) * 0.5;
+                if (!isAltCenter) {
+                    delta_w = new_w - init.w;
+                    delta_h = new_h - init.h;
+                    new_cx = init.cx + (-delta_w * init.u_w[0] + delta_h * init.u_h[0]) * 0.5;
+                    new_cy = init.cy + (-delta_w * init.u_w[1] + delta_h * init.u_h[1]) * 0.5;
+                }
             } else if (hIdx === 3) {
-                new_w = Math.max(15, init.w + proj_w);
-                new_h = Math.max(15, init.h - proj_h);
+                new_w = Math.max(15, init.w + proj_w * scaleMul);
+                new_h = Math.max(15, init.h - proj_h * scaleMul);
                 if (e.shiftKey) new_h = Math.max(15, new_w * (init.h / init.w));
-                delta_w = new_w - init.w;
-                delta_h = new_h - init.h;
-                new_cx = init.cx + (delta_w * init.u_w[0] - delta_h * init.u_h[0]) * 0.5;
-                new_cy = init.cy + (delta_w * init.u_w[1] - delta_h * init.u_h[1]) * 0.5;
+                if (!isAltCenter) {
+                    delta_w = new_w - init.w;
+                    delta_h = new_h - init.h;
+                    new_cx = init.cx + (delta_w * init.u_w[0] - delta_h * init.u_h[0]) * 0.5;
+                    new_cy = init.cy + (delta_w * init.u_w[1] - delta_h * init.u_h[1]) * 0.5;
+                }
             } else if (hIdx === 4) {
-                new_w = Math.max(15, init.w - proj_w);
-                delta_w = new_w - init.w;
-                new_cx = init.cx - (delta_w * init.u_w[0]) * 0.5;
-                new_cy = init.cy - (delta_w * init.u_w[1]) * 0.5;
+                new_w = Math.max(15, init.w - proj_w * scaleMul);
+                if (!isAltCenter) {
+                    delta_w = new_w - init.w;
+                    new_cx = init.cx - (delta_w * init.u_w[0]) * 0.5;
+                    new_cy = init.cy - (delta_w * init.u_w[1]) * 0.5;
+                }
             } else if (hIdx === 5) {
-                new_h = Math.max(15, init.h + proj_h);
-                delta_h = new_h - init.h;
-                new_cx = init.cx + (delta_h * init.u_h[0]) * 0.5;
-                new_cy = init.cy + (delta_h * init.u_h[1]) * 0.5;
+                new_h = Math.max(15, init.h + proj_h * scaleMul);
+                if (!isAltCenter) {
+                    delta_h = new_h - init.h;
+                    new_cx = init.cx + (delta_h * init.u_h[0]) * 0.5;
+                    new_cy = init.cy + (delta_h * init.u_h[1]) * 0.5;
+                }
             } else if (hIdx === 6) {
-                new_w = Math.max(15, init.w + proj_w);
-                delta_w = new_w - init.w;
-                new_cx = init.cx + (delta_w * init.u_w[0]) * 0.5;
-                new_cy = init.cy + (delta_w * init.u_w[1]) * 0.5;
+                new_w = Math.max(15, init.w + proj_w * scaleMul);
+                if (!isAltCenter) {
+                    delta_w = new_w - init.w;
+                    new_cx = init.cx + (delta_w * init.u_w[0]) * 0.5;
+                    new_cy = init.cy + (delta_w * init.u_w[1]) * 0.5;
+                }
             } else if (hIdx === 7) {
-                new_h = Math.max(15, init.h - proj_h);
-                delta_h = new_h - init.h;
-                new_cx = init.cx - (delta_h * init.u_h[0]) * 0.5;
-                new_cy = init.cy - (delta_h * init.u_h[1]) * 0.5;
+                new_h = Math.max(15, init.h - proj_h * scaleMul);
+                if (!isAltCenter) {
+                    delta_h = new_h - init.h;
+                    new_cx = init.cx - (delta_h * init.u_h[0]) * 0.5;
+                    new_cy = init.cy - (delta_h * init.u_h[1]) * 0.5;
+                }
             }
 
             updateRectFromParams(rect, new_cx, new_cy, new_w, new_h, init.angle);
@@ -2490,7 +2696,10 @@ window.addEventListener('mouseup', (e) => {
     const targetCanvas = activeCanvas || mainCanvas;
 
     if (transformState.mode === 'pan') {
-        targetCanvas.style.cursor = isSpaceDown ? 'grab' : 'default';
+        if (transformState.deselectOnClick && !transformState.hasMoved) {
+            deselectAllCrops();
+        }
+        targetCanvas.style.cursor = 'grab';
         transformState.mode = 'none';
         return;
     }
@@ -2560,6 +2769,9 @@ window.addEventListener('mouseup', (e) => {
             pushUndoState(currentFileId, transformState.pendingSnapshot);
             scheduleAutoSaveState();
             renderCropPreviews(currentFileId);
+        } else if (transformState.mode === 'moving' && transformState.pendingSingleSelectIdx >= 0) {
+            // 多选状态下纯单击其中某个框（未拖动）：切换为单选该框
+            selectCrop(transformState.pendingSingleSelectIdx, false);
         } else {
             updateCropSelectionVisuals(currentFileId);
         }
@@ -2584,7 +2796,87 @@ function navigateToSiblingFile(delta) {
     }
 }
 
-// 快捷键管理
+// 键盘微调（WSAD / 方向键 / QE）防抖撤销归组
+let nudgeUndoTimer = null;
+let nudgePendingFileId = null;
+let nudgePendingSnapshot = null;
+
+function flushPendingNudge() {
+    if (nudgeUndoTimer) {
+        clearTimeout(nudgeUndoTimer);
+        nudgeUndoTimer = null;
+    }
+    if (nudgePendingFileId && nudgePendingSnapshot && filesMap[nudgePendingFileId]) {
+        const fid = nudgePendingFileId;
+        const snap = nudgePendingSnapshot;
+        nudgePendingFileId = null;
+        nudgePendingSnapshot = null;
+        pushUndoState(fid, snap);
+        if (fid === currentFileId) {
+            renderCropPreviews(fid);
+            updateInspectorActionStates();
+        }
+        scheduleAutoSaveState();
+    } else {
+        nudgePendingFileId = null;
+        nudgePendingSnapshot = null;
+    }
+}
+
+function nudgeSelectedCrops(dx, dy, dAngle = 0) {
+    if (!currentFileId || !filesMap[currentFileId]) return;
+    const fileData = filesMap[currentFileId];
+    const selIndices = getSelectedCropIndices(fileData);
+    if (selIndices.length === 0) return;
+
+    if (nudgePendingFileId && nudgePendingFileId !== currentFileId) {
+        flushPendingNudge();
+    }
+    if (!nudgePendingSnapshot) {
+        nudgePendingFileId = currentFileId;
+        nudgePendingSnapshot = createSnapshot(currentFileId);
+    }
+
+    selIndices.forEach(idx => {
+        const rect = fileData.rects[idx];
+        if (!rect) return;
+        const hInfo = getTransformHandles(rect);
+        updateRectFromParams(rect, hInfo.cx + dx, hInfo.cy + dy, hInfo.w, hInfo.h, hInfo.angle + dAngle);
+    });
+
+    drawCanvas(currentFileId);
+    clearTimeout(nudgeUndoTimer);
+    nudgeUndoTimer = setTimeout(flushPendingNudge, 450);
+}
+
+function cancelActiveTransform() {
+    if (!transformState || transformState.mode === 'none' || !currentFileId || !filesMap[currentFileId]) return false;
+    const mode = transformState.mode;
+    if (mode === 'pan') {
+        viewX = transformState.startViewX;
+        viewY = transformState.startViewY;
+        transformState.mode = 'none';
+        drawCanvas(currentFileId);
+        return true;
+    }
+    if (transformState.pendingSnapshot && (mode === 'moving' || mode === 'resizing' || mode === 'rotating')) {
+        const fileData = filesMap[currentFileId];
+        fileData.rects = JSON.parse(JSON.stringify(transformState.pendingSnapshot.rects || []));
+    }
+    transformState.mode = 'none';
+    drawCanvas(currentFileId);
+    updateCropSelectionVisuals(currentFileId);
+    return true;
+}
+
+// 阻止浏览器默认 Ctrl+滚轮缩放整个页面，避免干扰画布缩放
+window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+    }
+}, { passive: false });
+
+// 快捷键管理（贴合 Photoshop 常用习惯）
 window.addEventListener('keydown', (e) => {
     const isCtrl = e.ctrlKey || e.metaKey;
     const key = e.key ? e.key.toLowerCase() : '';
@@ -2593,12 +2885,30 @@ window.addEventListener('keydown', (e) => {
     // Ctrl+S 立即手动保存工作区状态（无论焦点在哪个元素上都全局拦截）
     if (isCtrl && (key === 's' || code === 'KeyS')) {
         e.preventDefault();
+        flushPendingNudge();
         saveWorkspaceState(true);
+        return;
+    }
+
+    // Escape：优先关弹窗 -> 取消进行中的拖拽 -> 取消选框选择
+    if (e.key === 'Escape') {
+        if (exportModal && exportModal.style.display !== 'none') {
+            closeExportModal();
+            return;
+        }
+        if (cancelActiveTransform()) {
+            e.preventDefault();
+            return;
+        }
+        if (currentFileId && filesMap[currentFileId]) {
+            deselectAllCrops();
+        }
         return;
     }
 
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (exportModal && exportModal.style.display !== 'none') return;
 
     if (code === 'Space') {
         e.preventDefault();
@@ -2611,48 +2921,130 @@ window.addEventListener('keydown', (e) => {
         return;
     }
 
-    if (isCtrl && (key === 'a' || code === 'KeyA')) {
-        e.preventDefault();
-        selectAllCrops();
-        return;
-    }
-    if (isCtrl && (key === 'z' || code === 'KeyZ')) {
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-        return;
-    }
-    if (isCtrl && (key === 'y' || code === 'KeyY')) {
-        e.preventDefault();
-        redo();
-        return;
-    }
-
-    if (!isCtrl) {
-        if (key === 'pageup') {
+    // Ctrl 组合快捷键
+    if (isCtrl) {
+        if (key === 'a' || code === 'KeyA') {
             e.preventDefault();
-            navigateToSiblingFile(-1);
-            return;
-        } else if (key === 'pagedown') {
-            e.preventDefault();
-            navigateToSiblingFile(1);
+            selectAllCrops();
             return;
         }
-        if (key === 'r') {
+        if (key === 'd' || code === 'KeyD') {
             e.preventDefault();
-            if (e.shiftKey) {
-                resetSelectedCropsToObb();
-            } else if (currentFileId && filesMap[currentFileId] && filesMap[currentFileId]._cachedImg) {
+            deselectAllCrops();
+            return;
+        }
+        if (key === 'j' || code === 'KeyJ') {
+            e.preventDefault();
+            duplicateSelectedCrops();
+            return;
+        }
+        if (key === 'z' || code === 'KeyZ') {
+            e.preventDefault();
+            if (e.shiftKey) redo();
+            else undo();
+            return;
+        }
+        if (key === 'y' || code === 'KeyY') {
+            e.preventDefault();
+            redo();
+            return;
+        }
+        if (key === '0' || code === 'Digit0' || code === 'Numpad0') {
+            e.preventDefault();
+            if (currentFileId && filesMap[currentFileId] && filesMap[currentFileId]._cachedImg) {
                 resetCanvasView(filesMap[currentFileId]._cachedImg);
                 drawCanvas(currentFileId);
             }
-        } else if (key === 'm') {
-            e.preventDefault();
-            mergeSelectedCrops();
-        } else if (e.key === 'Delete' || e.key === 'Backspace') {
-            e.preventDefault();
-            deleteSelectedCrop();
+            return;
         }
+        if (key === '1' || code === 'Digit1' || code === 'Numpad1') {
+            e.preventDefault();
+            setCanvasZoomCentered(1);
+            return;
+        }
+        if (key === '=' || key === '+' || code === 'Equal' || code === 'NumpadAdd') {
+            e.preventDefault();
+            zoomCanvasBy(1.25);
+            return;
+        }
+        if (key === '-' || code === 'Minus' || code === 'NumpadSubtract') {
+            e.preventDefault();
+            zoomCanvasBy(1 / 1.25);
+            return;
+        }
+        return;
+    }
+
+    if (e.altKey) return;
+
+    // WSAD / 方向键微调选中框位置（Shift 加速 10px）
+    const moveStep = e.shiftKey ? 10 : 1;
+    if (key === 'w' || code === 'KeyW' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        nudgeSelectedCrops(0, -moveStep, 0);
+        return;
+    }
+    if (key === 's' || code === 'KeyS' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        nudgeSelectedCrops(0, moveStep, 0);
+        return;
+    }
+    if (key === 'a' || code === 'KeyA' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        nudgeSelectedCrops(-moveStep, 0, 0);
+        return;
+    }
+    if (key === 'd' || code === 'KeyD' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        nudgeSelectedCrops(moveStep, 0, 0);
+        return;
+    }
+
+    // Q / E 微调旋转选中框（默认 0.5°，Shift 加速 5°）
+    const rotStep = e.shiftKey ? 5 : 0.5;
+    if (key === 'q' || code === 'KeyQ') {
+        e.preventDefault();
+        nudgeSelectedCrops(0, 0, -rotStep);
+        return;
+    }
+    if (key === 'e' || code === 'KeyE') {
+        e.preventDefault();
+        nudgeSelectedCrops(0, 0, rotStep);
+        return;
+    }
+
+    // Tab / Shift+Tab 循环切换选框
+    if (e.key === 'Tab' && currentFileId && filesMap[currentFileId]) {
+        e.preventDefault();
+        cycleSelectedCrop(e.shiftKey ? -1 : 1);
+        return;
+    }
+
+    if (key === 'pageup' || key === '[') {
+        e.preventDefault();
+        navigateToSiblingFile(-1);
+        return;
+    }
+    if (key === 'pagedown' || key === ']') {
+        e.preventDefault();
+        navigateToSiblingFile(1);
+        return;
+    }
+    if (key === 'r' || code === 'KeyR') {
+        e.preventDefault();
+        if (e.shiftKey) {
+            resetSelectedCropsToObb();
+        } else if (currentFileId && filesMap[currentFileId] && filesMap[currentFileId]._cachedImg) {
+            resetCanvasView(filesMap[currentFileId]._cachedImg);
+            drawCanvas(currentFileId);
+        }
+    } else if (key === 'm' || code === 'KeyM') {
+        e.preventDefault();
+        mergeSelectedCrops();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        flushPendingNudge();
+        deleteSelectedCrop();
     }
 });
 
@@ -2692,6 +3084,7 @@ function drawCanvas(targetFileId) {
             resetCanvasView(img);
             viewInitializedForFileId = fileId;
         }
+        updateZoomLabel();
 
         canvasCtx.clearRect(0, 0, boxRect.width, boxRect.height);
         canvasCtx.save();
@@ -2703,9 +3096,8 @@ function drawCanvas(targetFileId) {
         canvasCtx.drawImage(img, 0, 0);
 
         if (fileMode === 'original') {
-            const strokeColor = '#0284c7';
-            const selectedColor = '#2563eb';
-            const multiSelectColor = '#0ea5e9';
+            const strokeColor = 'rgba(2, 132, 199, 0.78)';
+            const selectedColor = '#007aff';
             const dangerColor = '#dc2626';
             const rects = fileData.rects || [];
 
@@ -2719,27 +3111,23 @@ function drawCanvas(targetFileId) {
 
             rects.forEach((rect, index) => {
                 const isSelected = (fileId === currentFileId) && selIndices.has(index);
-                const isPrimary = (fileId === currentFileId) && (index === fileData.selectedCropIndex);
                 const isExcluded = !!rect.excluded;
 
                 let currentStroke = strokeColor;
                 if (isExcluded) {
                     currentStroke = isSelected ? dangerColor : 'rgba(220, 38, 38, 0.85)';
-                } else if (isPrimary) {
-                    currentStroke = selectedColor;
                 } else if (isSelected) {
-                    currentStroke = multiSelectColor;
+                    currentStroke = selectedColor;
                 }
 
                 canvasCtx.strokeStyle = currentStroke;
-                canvasCtx.lineWidth = calculatedLineWidth + (isSelected ? 0.8 / s : 0);
+                canvasCtx.lineWidth = calculatedLineWidth + (isSelected ? 0.9 / s : 0);
 
                 const hInfo = getTransformHandles(rect);
                 const pts = hInfo.corners;
 
                 const labelPrefix = isExcluded ? '[排 ' : '[';
-                const multiMark = (selIndices.size > 1 && isSelected) ? ' ✓' : '';
-                const label = `${labelPrefix}#${index + 1}]${multiMark}`;
+                const label = `${labelPrefix}#${index + 1}]`;
 
                 let anchorX, anchorY;
                 if (isAutoRotate && pts) {
@@ -2750,10 +3138,10 @@ function drawCanvas(targetFileId) {
                     canvasCtx.lineTo(pts[3][0], pts[3][1]);
                     canvasCtx.closePath();
                     if (isExcluded) {
-                        canvasCtx.fillStyle = 'rgba(220, 38, 38, 0.16)';
+                        canvasCtx.fillStyle = isSelected ? 'rgba(220, 38, 38, 0.22)' : 'rgba(220, 38, 38, 0.14)';
                         canvasCtx.fill();
-                    } else if (isSelected && !isPrimary) {
-                        canvasCtx.fillStyle = 'rgba(37, 99, 235, 0.10)';
+                    } else if (isSelected) {
+                        canvasCtx.fillStyle = 'rgba(0, 122, 255, 0.14)';
                         canvasCtx.fill();
                     }
                     canvasCtx.stroke();
@@ -2769,10 +3157,10 @@ function drawCanvas(targetFileId) {
                     anchorY = tl[1];
                 } else {
                     if (isExcluded) {
-                        canvasCtx.fillStyle = 'rgba(220, 38, 38, 0.16)';
+                        canvasCtx.fillStyle = isSelected ? 'rgba(220, 38, 38, 0.22)' : 'rgba(220, 38, 38, 0.14)';
                         canvasCtx.fillRect(rect.x, rect.y, rect.w, rect.h);
-                    } else if (isSelected && !isPrimary) {
-                        canvasCtx.fillStyle = 'rgba(37, 99, 235, 0.10)';
+                    } else if (isSelected) {
+                        canvasCtx.fillStyle = 'rgba(0, 122, 255, 0.14)';
                         canvasCtx.fillRect(rect.x, rect.y, rect.w, rect.h);
                     }
                     canvasCtx.strokeRect(rect.x, rect.y, rect.w, rect.h);
@@ -2804,9 +3192,10 @@ function drawCanvas(targetFileId) {
                 canvasCtx.fillStyle = '#ffffff';
                 canvasCtx.fillText(label, labelX + paddingOffset, labelY + fontSize);
 
-                if (isPrimary && fileId === currentFileId) {
+                // 所有选中框统一显示控制手柄与中心锚点，单选与多选视觉特效一致
+                if (isSelected && fileId === currentFileId) {
                     canvasCtx.fillStyle = '#ffffff';
-                    canvasCtx.strokeStyle = isExcluded ? dangerColor : '#1d4ed8';
+                    canvasCtx.strokeStyle = isExcluded ? dangerColor : '#0055b3';
                     canvasCtx.lineWidth = 1.6 / s;
 
                     hInfo.handles.forEach(hp => {
@@ -2940,11 +3329,6 @@ if (exportModal) {
         if (e.target === exportModal) closeExportModal();
     });
 }
-window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && exportModal && exportModal.style.display !== 'none') {
-        closeExportModal();
-    }
-});
 
 exportBtn.addEventListener('click', async () => {
     if (!sessionId || Object.keys(filesMap).length === 0) return;

@@ -6,7 +6,7 @@
     <link rel="stylesheet" href="/static/css/style.css?v=4.5">
 </head>
 <body>
-    <div class="workbench-layout">
+    <div class="workbench-layout is-empty" id="workbenchLayout">
         <!-- 1. 左侧栏：扫描件列表与导出 -->
         <aside class="panel-left">
             <div class="panel-section file-manager-section">
@@ -39,8 +39,11 @@
         <main class="panel-center">
             <div class="canvas-viewport" id="canvasViewport">
                 <div class="upload-dropzone" id="dropZone">
-                    <div class="drop-title">拖拽扫描件至此区域</div>
-                    <div class="drop-sub">支持批量导入与多图自动识别，或点击左侧“添加本地图片”</div>
+                    <div class="drop-title">拖入扫描件开始裁剪</div>
+                    <div class="drop-sub">支持批量导入多张扫描件，自动识别照片区域</div>
+                    <div class="drop-action">
+                        <span class="btn-tinted drop-btn">添加本地图片</span>
+                    </div>
                 </div>
 
                 <!-- 单页聚焦工作区 -->
@@ -51,6 +54,7 @@
                             <span id="workspaceFileDim" class="workspace-file-dim"></span>
                         </div>
                         <div class="workspace-nav">
+                            <button id="zoomLevelBtn" class="btn-nav btn-nav-mono" type="button">100%</button>
                             <button id="resetViewBtn" class="btn-nav" type="button">适配视图</button>
                             <div id="workspaceFilePager" class="workspace-nav" style="display: none;">
                                 <button id="prevFileBtn" class="btn-nav" type="button">上一张</button>
@@ -117,21 +121,30 @@
             <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>当前框恢复自动识别</button>
             <button id="syncParamsBtn" class="btn-tool btn-tool-full" type="button" disabled>同步参数至全部</button>
 
-            <div class="inspector-section">
-                <div class="section-header">
+            <details class="inspector-section shortcut-details">
+                <summary class="section-header shortcut-summary">
                     <span>快捷键</span>
-                </div>
+                    <span class="shortcut-chevron"></span>
+                </summary>
                 <div class="shortcut-grid">
-                    <div class="sc-cell"><kbd>中键 / 空格</kbd><span>平移画布</span></div>
-                    <div class="sc-cell"><kbd>R</kbd><span>适配视图</span></div>
-                    <div class="sc-cell"><kbd>Shift+R</kbd><span>当前框恢复自动识别</span></div>
-                    <div class="sc-cell"><kbd>PgUp / PgDn</kbd><span>切换图片</span></div>
-                    <div class="sc-cell"><kbd>M</kbd><span>合并选中框</span></div>
-                    <div class="sc-cell"><kbd>Ctrl+拖动</kbd><span>新建选框</span></div>
+                    <div class="sc-cell"><kbd>WSAD / 方向键</kbd><span>微调位置 (Shift 加速)</span></div>
+                    <div class="sc-cell"><kbd>Q / E</kbd><span>微调旋转 (Shift 加速)</span></div>
+                    <div class="sc-cell"><kbd>空白拖动 / 空格</kbd><span>平移画布</span></div>
+                    <div class="sc-cell"><kbd>滚轮 / Ctrl+±</kbd><span>缩放画布</span></div>
+                    <div class="sc-cell"><kbd>Ctrl+0 / 1 / R</kbd><span>适配 / 100% 视图</span></div>
+                    <div class="sc-cell"><kbd>Ctrl+点击</kbd><span>多选选框</span></div>
+                    <div class="sc-cell"><kbd>Ctrl+A / D</kbd><span>全选 / 取消选择</span></div>
+                    <div class="sc-cell"><kbd>Ctrl+J</kbd><span>复制选中框</span></div>
+                    <div class="sc-cell"><kbd>Ctrl+空白拖动</kbd><span>新建选框</span></div>
                     <div class="sc-cell"><kbd>Alt+拖动</kbd><span>新建排除区</span></div>
-                    <div class="sc-cell"><kbd>Shift+点击</kbd><span>多选选框</span></div>
+                    <div class="sc-cell"><kbd>Shift+空白拖动</kbd><span>拉框多选</span></div>
+                    <div class="sc-cell"><kbd>Shift / Alt 变换</kbd><span>锁定轴 / 中心缩放</span></div>
+                    <div class="sc-cell"><kbd>Tab / Shift+Tab</kbd><span>切换选中框</span></div>
+                    <div class="sc-cell"><kbd>M</kbd><span>合并选中框</span></div>
+                    <div class="sc-cell"><kbd>Shift+R</kbd><span>恢复自动识别</span></div>
+                    <div class="sc-cell"><kbd>PgUp/Dn / [ ]</kbd><span>切换图片</span></div>
                 </div>
-            </div>
+            </details>
         </aside>
     </div>
 

@@ -147,6 +147,11 @@ img {
     background-color: var(--bg-app);
 }
 
+.workbench-layout.is-empty .panel-left,
+.workbench-layout.is-empty .panel-right {
+    display: none !important;
+}
+
 /* ================== 左侧栏 ================== */
 .panel-left {
     width: 272px;
@@ -347,13 +352,13 @@ img {
     min-height: 0;
 }
 
-/* 初始拖拽区：克制留白排版 */
+/* 初始拖拽区：克制留白排版，首屏唯一焦点 */
 .upload-dropzone {
     border: 1px dashed var(--border-strong);
-    padding: 52px 40px;
+    padding: 56px 44px;
     text-align: center;
-    background-color: var(--bg-subtle);
-    max-width: 460px;
+    background-color: transparent;
+    max-width: 440px;
     width: 90%;
     cursor: pointer;
     border-radius: 4px;
@@ -362,7 +367,7 @@ img {
 
 .upload-dropzone:hover {
     border-color: var(--accent);
-    background-color: var(--accent-tint);
+    background-color: var(--bg-subtle);
 }
 
 .upload-dropzone:active {
@@ -370,16 +375,29 @@ img {
 }
 
 .drop-title {
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 600;
     color: var(--text-primary);
-    margin-bottom: 6px;
+    margin-bottom: 8px;
     letter-spacing: -0.01em;
 }
 
 .drop-sub {
     font-size: 12px;
     color: var(--text-secondary);
+}
+
+.drop-action {
+    margin-top: 20px;
+    display: flex;
+    justify-content: center;
+}
+
+.drop-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 18px;
 }
 
 /* 单页聚焦工作区 */
@@ -447,6 +465,12 @@ img {
     border-radius: 4px;
     cursor: pointer;
     transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.btn-nav-mono {
+    font-family: var(--font-mono);
+    min-width: 48px;
+    text-align: center;
 }
 
 .btn-nav:hover:not(:disabled) {
@@ -955,6 +979,41 @@ img {
     user-select: none;
     margin-top: 4px;
     border-top: 1px solid var(--border-color);
+}
+
+.shortcut-details {
+    gap: 0;
+}
+
+.shortcut-summary {
+    list-style: none;
+    cursor: pointer;
+    padding-bottom: 8px;
+    border-bottom: none;
+    user-select: none;
+}
+
+.shortcut-summary::-webkit-details-marker {
+    display: none;
+}
+
+.shortcut-details[open] .shortcut-summary {
+    border-bottom: 1px solid var(--border-color);
+    margin-bottom: 8px;
+}
+
+.shortcut-chevron {
+    width: 6px;
+    height: 6px;
+    border-right: 1.5px solid var(--text-muted);
+    border-bottom: 1.5px solid var(--text-muted);
+    transform: rotate(-45deg);
+    transition: transform 0.15s ease;
+    margin-right: 2px;
+}
+
+.shortcut-details[open] .shortcut-chevron {
+    transform: rotate(45deg);
 }
 
 .shortcut-grid {
