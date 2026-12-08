@@ -102,8 +102,9 @@ fn main() {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("AutoCropper - 智能图像批量裁剪工作台")
-        .with_inner_size(LogicalSize::new(1360.0, 860.0))
+        .with_inner_size(LogicalSize::new(1520.0, 960.0))
         .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+        .with_maximized(true)
         .build(&event_loop)
         .expect("创建桌面窗口失败");
 
