@@ -55,10 +55,6 @@ const panelRight = document.getElementById('panelRight');
 const autoRotateCheck = document.getElementById('autoRotateCheck');
 const paddingRange = document.getElementById('paddingRange');
 const paddingNum = document.getElementById('paddingNum');
-const minAreaRange = document.getElementById('minAreaRange');
-const minAreaInput = document.getElementById('minAreaInput');
-const maxAreaRange = document.getElementById('maxAreaRange');
-const maxAreaInput = document.getElementById('maxAreaInput');
 const reDetectBtn = document.getElementById('reDetectBtn');
 const syncParamsBtn = document.getElementById('syncParamsBtn');
 
@@ -987,56 +983,12 @@ function renderWorkspaceHeader() {
 }
 
 function bindInspectorEvents() {
-    let localDebounce = null;
-    const triggerUpdate = (isSlider = false) => {
-        const fid = currentFileId;
-        if (!fid || !filesMap[fid]) return;
-        clearTimeout(localDebounce);
-        localDebounce = setTimeout(() => {
-            requestPreview(fid, false);
-        }, isSlider ? 100 : 20);
-    };
-
     if (autoRotateCheck) {
         autoRotateCheck.addEventListener('change', (e) => {
             if (!currentFileId || !filesMap[currentFileId]) return;
             filesMap[currentFileId].params.auto_rotate = e.target.checked;
             drawCanvas(currentFileId);
             renderCropPreviews(currentFileId);
-        });
-    }
-
-    if (minAreaRange && minAreaInput) {
-        minAreaRange.addEventListener('input', (e) => {
-            if (!currentFileId || !filesMap[currentFileId]) return;
-            const v = parseFloat(e.target.value) || 0.05;
-            minAreaInput.value = v;
-            filesMap[currentFileId].params.min_area_pct = v;
-            triggerUpdate(true);
-        });
-        minAreaInput.addEventListener('change', (e) => {
-            if (!currentFileId || !filesMap[currentFileId]) return;
-            const v = parseFloat(e.target.value) || 0.05;
-            minAreaRange.value = Math.min(20, v);
-            filesMap[currentFileId].params.min_area_pct = v;
-            requestPreview(currentFileId, false);
-        });
-    }
-
-    if (maxAreaRange && maxAreaInput) {
-        maxAreaRange.addEventListener('input', (e) => {
-            if (!currentFileId || !filesMap[currentFileId]) return;
-            const v = parseFloat(e.target.value) || 80.0;
-            maxAreaInput.value = v;
-            filesMap[currentFileId].params.max_area_pct = v;
-            triggerUpdate(true);
-        });
-        maxAreaInput.addEventListener('change', (e) => {
-            if (!currentFileId || !filesMap[currentFileId]) return;
-            const v = parseFloat(e.target.value) || 80.0;
-            maxAreaRange.value = v;
-            filesMap[currentFileId].params.max_area_pct = v;
-            requestPreview(currentFileId, false);
         });
     }
 
@@ -1136,10 +1088,6 @@ bindInspectorEvents();
 function syncInspectorControls(params) {
     if (!params) return;
     if (autoRotateCheck) autoRotateCheck.checked = !!params.auto_rotate;
-    if (minAreaRange) minAreaRange.value = params.min_area_pct;
-    if (minAreaInput) minAreaInput.value = params.min_area_pct;
-    if (maxAreaRange) maxAreaRange.value = params.max_area_pct;
-    if (maxAreaInput) maxAreaInput.value = params.max_area_pct;
     if (paddingRange) paddingRange.value = params.padding;
     if (paddingNum) paddingNum.value = params.padding;
 }
