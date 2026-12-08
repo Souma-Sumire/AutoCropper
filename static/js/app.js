@@ -30,6 +30,7 @@ const exportTypeSelect = document.getElementById('exportType');
 const exportFormatSelect = document.getElementById('exportFormat');
 const namingTemplateInput = document.getElementById('namingTemplate');
 const flatExportCheck = document.getElementById('flatExport');
+const collectObbSampleCheck = document.getElementById('collectObbSample');
 const exportBtn = document.getElementById('exportBtn');
 const statusToast = document.getElementById('statusToast');
 
@@ -202,6 +203,7 @@ function savePathPreferences() {
             format: exportFormatSelect ? exportFormatSelect.value : 'jpg',
             naming: namingTemplateInput ? namingTemplateInput.value : '{original}_{index:02d}',
             flat: !!(flatExportCheck && flatExportCheck.checked),
+            collectSample: collectObbSampleCheck ? !!collectObbSampleCheck.checked : true,
             lastExportDirectory: lastExportDirectory || ''
         };
         localStorage.setItem(PATH_PREF_KEY, JSON.stringify(pref));
@@ -243,6 +245,7 @@ function loadPathPreferences() {
         if (pref.format && exportFormatSelect) exportFormatSelect.value = pref.format;
         if (pref.naming && namingTemplateInput) namingTemplateInput.value = pref.naming;
         if (typeof pref.flat === 'boolean' && flatExportCheck) flatExportCheck.checked = pref.flat;
+        if (typeof pref.collectSample === 'boolean' && collectObbSampleCheck) collectObbSampleCheck.checked = pref.collectSample;
 
         if (pref.mode && exportPathModeSelect) {
             exportPathModeSelect.value = (pref.mode === 'zip') ? 'zip' : 'custom';
@@ -3316,6 +3319,7 @@ exportBtn.addEventListener('click', async () => {
                         naming_template: namingTemplate,
                         quality: 100,
                         flat,
+                        collect_sample: !!(collectObbSampleCheck && collectObbSampleCheck.checked),
                         files: [fileItem]
                     })
                 });
@@ -3376,6 +3380,7 @@ exportBtn.addEventListener('click', async () => {
                         naming_template: namingTemplate,
                         quality: 100,
                         flat,
+                        collect_sample: !!(collectObbSampleCheck && collectObbSampleCheck.checked),
                         files: [fileItem]
                     })
                 });

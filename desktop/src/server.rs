@@ -211,6 +211,110 @@ fn export_entry_path(folder: &str, name: &str, flat: bool) -> String {
     }
 }
 
+fn resolve_obb_train_dir() -> PathBuf {
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    for root in &roots {
+        let mut cur = Some(root.as_path());
+        for _ in 0..4 {
+            if let Some(dir) = cur {
+                let candidate = dir.join("obb_train");
+                if candidate.is_dir() {
+                    return candidate;
+                }
+                cur = dir.parent();
+            }
+        }
+    }
+    roots
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("obb_train")
+}
+
+fn rect_to_obb_line(r: &RectItem, pw: f64, ph: f64) -> String {
+    let pts: [[f64; 2]; 4] = if let Some(rot) = &r.rotated {
+        if rot.points.len() == 4 {
+            [
+                [rot.points[0][0] as f64, rot.points[0][1] as f64],
+                [rot.points[1][0] as f64, rot.points[1][1] as f64],
+                [rot.points[2][0] as f64, rot.points[2][1] as f64],
+                [rot.points[3][0] as f64, rot.points[3][1] as f64],
+            ]
+        } else {
+            let rad = rot.angle.to_radians();
+            let (cos_a, sin_a) = (rad.cos(), rad.sin());
+            let (hw, hh) = (rot.w / 2.0, rot.h / 2.0);
+            let local = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+            let mut out = [[0.0; 2]; 4];
+            for (i, [lx, ly]) in local.iter().enumerate() {
+                out[i] = [
+                    rot.cx + lx * cos_a - ly * sin_a,
+                    rot.cy + lx * sin_a + ly * cos_a,
+                ];
+            }
+            out
+        }
+    } else {
+        let x1 = r.x as f64;
+        let y1 = r.y as f64;
+        let x2 = (r.x + r.w) as f64;
+        let y2 = (r.y + r.h) as f64;
+        [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+    };
+
+    let mut coords = Vec::with_capacity(8);
+    for [x, y] in pts {
+        let nx = (x / pw).clamp(0.0, 1.0);
+        let ny = (y / ph).clamp(0.0, 1.0);
+        coords.push(format!("{:.6} {:.6}", nx, ny));
+    }
+    format!("0 {}", coords.join(" "))
+}
+
+fn collect_obb_training_sample(filename: &str, preview: &RgbImage, rects: &[&RectItem]) {
+    if rects.is_empty() {
+        return;
+    }
+    let (pw, ph) = preview.dimensions();
+    if pw == 0 || ph == 0 {
+        return;
+    }
+    let Some(jpg_bytes) = encode_image_bytes(preview, "jpg", 92) else {
+        return;
+    };
+    let train_dir = resolve_obb_train_dir();
+    let img_dir = train_dir.join("raw_images");
+    let lbl_dir = train_dir.join("raw_labels");
+    if std::fs::create_dir_all(&img_dir).is_err() || std::fs::create_dir_all(&lbl_dir).is_err() {
+        return;
+    }
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("sample");
+    let sample_stem = format!("{}_auto", stem);
+    let img_path = img_dir.join(format!("{}.jpg", sample_stem));
+    let lbl_path = lbl_dir.join(format!("{}.txt", sample_stem));
+
+    let lines: Vec<String> = rects
+        .iter()
+        .map(|r| rect_to_obb_line(r, pw as f64, ph as f64))
+        .collect();
+    let label_content = format!("{}\n", lines.join("\n"));
+
+    let _ = std::fs::write(img_path, jpg_bytes);
+    let _ = std::fs::write(lbl_path, label_content);
+}
+
 fn invert_in_memory(state: &SharedState, session_id: &str, file_id: &str) -> Option<(i32, i32, String)> {
     let mut guard = state.write().ok()?;
     let file = guard.sessions.get_mut(session_id)?.get_mut(file_id)?;
@@ -658,6 +762,7 @@ fn handle_request(mut req: Request, state: SharedState) {
             let naming_tpl = data.get("naming_template").and_then(|v| v.as_str());
             let quality = data.get("quality").and_then(|v| v.as_u64()).unwrap_or(100).clamp(1, 100) as u8;
             let flat = data.get("flat").and_then(|v| v.as_bool()).unwrap_or(false);
+            let collect_sample = data.get("collect_sample").and_then(|v| v.as_bool()).unwrap_or(false);
             let path_mode = data.get("path_mode").and_then(|v| v.as_str()).unwrap_or("subfolder");
             let custom_path = clean_path_str(data.get("custom_path").and_then(|v| v.as_str()).unwrap_or(""));
             let sub_raw = clean_path_str(data.get("subfolder").and_then(|v| v.as_str()).unwrap_or("output"));
@@ -698,11 +803,15 @@ fn handle_request(mut req: Request, state: SharedState) {
                             stored.source_dir.clone()
                         };
                         let mut idx = 0usize;
+                        let mut active_rects: Vec<RectItem> = Vec::new();
                         for r in f.rects {
                             if r.excluded {
                                 continue;
                             }
                             idx += 1;
+                            if collect_sample {
+                                active_rects.push(r.clone());
+                            }
                             let out_name = format_crop_name(naming_tpl, &f.filename, idx, &export_format);
                             tasks.push(CropTask {
                                 folder: folder.clone(),
@@ -715,6 +824,10 @@ fn handle_request(mut req: Request, state: SharedState) {
                                 auto_rotate: f.auto_rotate,
                                 bg_type: f.bg_type.clone(),
                             });
+                        }
+                        if collect_sample && !active_rects.is_empty() {
+                            let refs: Vec<&RectItem> = active_rects.iter().collect();
+                            collect_obb_training_sample(&f.filename, stored.preview.as_ref(), &refs);
                         }
                     }
                 }
@@ -866,4 +979,50 @@ pub fn start_embedded_server() -> u16 {
         }
     });
     port
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cropper::RotatedInfo;
+
+    #[test]
+    fn test_rect_to_obb_line_axis_and_rotated() {
+        let axis = RectItem {
+            x: 100,
+            y: 200,
+            w: 300,
+            h: 400,
+            orient: 0,
+            excluded: false,
+            flip180: None,
+            rotated: None,
+        };
+        assert_eq!(
+            rect_to_obb_line(&axis, 1000.0, 1000.0),
+            "0 0.100000 0.200000 0.400000 0.200000 0.400000 0.600000 0.100000 0.600000"
+        );
+
+        let rot = RectItem {
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 100,
+            orient: 0,
+            excluded: false,
+            flip180: None,
+            rotated: Some(RotatedInfo {
+                cx: 500.0,
+                cy: 500.0,
+                w: 200.0,
+                h: 100.0,
+                angle: 0.0,
+                points: vec![],
+            }),
+        };
+        assert_eq!(
+            rect_to_obb_line(&rot, 1000.0, 1000.0),
+            "0 0.400000 0.450000 0.600000 0.450000 0.600000 0.550000 0.400000 0.550000"
+        );
+    }
 }
