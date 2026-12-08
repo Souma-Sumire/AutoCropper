@@ -27,6 +27,11 @@ if (Test-Path $oriModel) {
     Copy-Item $oriModel (Join-Path $OutDir "models\orientation_v2.onnx") -Force
 }
 
+$obbModel = Join-Path $RepoRoot "models\photo_obb.onnx"
+if (Test-Path $obbModel) {
+    Copy-Item $obbModel (Join-Path $OutDir "models\photo_obb.onnx") -Force
+}
+
 $ortDll = python -c "import onnxruntime, os; print(os.path.join(os.path.dirname(onnxruntime.__file__), 'capi', 'onnxruntime.dll'))" 2>$null
 if ($ortDll -and (Test-Path $ortDll.Trim())) {
     Copy-Item $ortDll.Trim() (Join-Path $OutDir "onnxruntime.dll") -Force

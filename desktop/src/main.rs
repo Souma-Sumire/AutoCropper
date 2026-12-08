@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cropper;
+mod obb;
 mod orient;
 mod server;
 
@@ -16,7 +17,11 @@ use wry::WebViewBuilder;
 
 /// CLI 基准测试模式：AutoCropper.exe --bench <图片目录>
 fn run_cli_bench(dir: &str) {
-    println!("Rust Native Engine Bench | Orient: {}", orient::engine_status());
+    println!(
+        "Rust Native Engine Bench | OBB: {} | Orient: {}",
+        obb::engine_status(),
+        orient::engine_status()
+    );
     let mut paths: Vec<_> = std::fs::read_dir(dir)
         .expect("读取目录失败")
         .filter_map(|e| e.ok().map(|x| x.path()))
@@ -39,12 +44,17 @@ fn run_cli_bench(dir: &str) {
 
         let t1 = Instant::now();
         let (prev, _) = cropper::resize_to_limit(&orig, 1600);
-        let gray = cropper::rgb_to_gray(&prev);
-        let th = cropper::estimate_best_threshold(&gray, "light");
-        let (blurred, mask, used_th) =
-            cropper::process_preview(&gray, 3, th, "light", "fixed", 0, Some(&prev));
-        let (mut rects, _) =
-            cropper::detect_rects(&mask, 0.25, 80.0, 5, Some(&blurred), "light", used_th);
+        let (mut rects, th) = if let Some(obb_rects) = obb::detect_obb_rects(&prev, 5) {
+            (obb_rects, 0)
+        } else {
+            let gray = cropper::rgb_to_gray(&prev);
+            let th = cropper::estimate_best_threshold(&gray, "light");
+            let (blurred, mask, used_th) =
+                cropper::process_preview(&gray, 3, th, "light", "fixed", 0, Some(&prev));
+            let (rects, _) =
+                cropper::detect_rects(&mask, 0.25, 80.0, 5, Some(&blurred), "light", used_th);
+            (rects, th)
+        };
         let t_det = t1.elapsed().as_secs_f64() * 1000.0;
 
         let t2 = Instant::now();
@@ -91,8 +101,9 @@ fn main() {
     let port = server::start_embedded_server();
     let url = format!("http://127.0.0.1:{}/", port);
 
-    // 后台预热 ONNX 朝向引擎，不阻塞窗口秒开
+    // 后台预热 ONNX 引擎，不阻塞窗口秒开
     std::thread::spawn(|| {
+        let _ = obb::engine_status();
         let _ = orient::engine_status();
     });
 

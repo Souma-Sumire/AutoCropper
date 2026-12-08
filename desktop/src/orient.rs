@@ -6,15 +6,54 @@ use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+static ORT_ENV: OnceLock<Option<Environment>> = OnceLock::new();
+
+pub(crate) fn shared_ort_env() -> Option<&'static Environment> {
+    ORT_ENV
+        .get_or_init(|| {
+            if let Some(dll_path) = find_ort_dll() {
+                ort::init_from(dll_path).ok()?.build().ok()
+            } else {
+                ort::init().build().ok()
+            }
+        })
+        .as_ref()
+}
+
+pub(crate) fn build_session(model_path: &Path) -> Option<(Session, &'static str)> {
+    let env = shared_ort_env()?;
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
+    // 优先启用 Windows DirectML GPU 加速（支持 NVIDIA/AMD/Intel 显卡），不可用时平滑回退 CPU
+    let dml_ep = ep::DirectML::default()
+        .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
+        .build();
+    match Session::builder(env)
+        .ok()?
+        .with_execution_providers([dml_ep])
+        .ok()
+        .and_then(|mut b| b.commit_from_file(model_path).ok())
+    {
+        Some(s) => Some((s, "DirectML GPU")),
+        None => {
+            let s = Session::builder(env)
+                .ok()?
+                .with_intra_threads(threads)
+                .ok()?
+                .commit_from_file(model_path)
+                .ok()?;
+            Some((s, "CPU"))
+        }
+    }
+}
+
 struct OrientEngine {
-    _env: Environment,
     session: Mutex<Session>,
     provider: &'static str,
 }
 
 static ENGINE: OnceLock<Option<OrientEngine>> = OnceLock::new();
 
-fn find_file_in_candidates(rel_names: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_file_in_candidates(rel_names: &[&str]) -> Option<PathBuf> {
     let mut bases = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -76,36 +115,8 @@ fn init_engine() -> Option<OrientEngine> {
         "orientation_v2.onnx",
     ])?;
 
-    let env = if let Some(dll_path) = find_ort_dll() {
-        ort::init_from(dll_path).ok()?.build().ok()?
-    } else {
-        ort::init().build().ok()?
-    };
-
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-    // 优先启用 Windows DirectML GPU 加速（支持 NVIDIA/AMD/Intel 显卡），不可用时平滑回退 CPU
-    let dml_ep = ep::DirectML::default()
-        .with_performance_preference(ep::directml::PerformancePreference::HighPerformance)
-        .build();
-    let (session, provider) = match Session::builder(&env)
-        .ok()?
-        .with_execution_providers([dml_ep])
-        .ok()
-        .and_then(|mut b| b.commit_from_file(&model_path).ok())
-    {
-        Some(s) => (s, "DirectML GPU"),
-        None => {
-            let s = Session::builder(&env)
-                .ok()?
-                .with_intra_threads(threads)
-                .ok()?
-                .commit_from_file(&model_path)
-                .ok()?;
-            (s, "CPU")
-        }
-    };
+    let (session, provider) = build_session(&model_path)?;
     Some(OrientEngine {
-        _env: env,
         session: Mutex::new(session),
         provider,
     })

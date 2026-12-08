@@ -979,7 +979,7 @@ fn suppress_contained_rects(mut rects: Vec<RectItem>) -> Vec<RectItem> {
     kept
 }
 
-fn sort_rects_reading_order(mut rects: Vec<RectItem>) -> Vec<RectItem> {
+pub fn sort_rects_reading_order(mut rects: Vec<RectItem>) -> Vec<RectItem> {
     if rects.len() <= 1 {
         return rects;
     }

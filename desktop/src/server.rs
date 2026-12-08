@@ -3,6 +3,7 @@ use crate::cropper::{
     extract_crop, format_crop_name, process_preview, resize_to_limit, rgb_to_gray, rotate_rects_180,
     RectItem,
 };
+use crate::obb;
 use crate::orient;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use image::{GrayImage, RgbImage};
@@ -607,24 +608,36 @@ fn handle_request(mut req: Request, state: SharedState) {
             };
 
             let t0 = Instant::now();
-            let (mut blurred, mut thresh, used_th) = process_preview(
-                &gray_img,
-                blur_kernel,
-                threshold_val,
-                bg_type,
-                threshold_mode,
-                morph_size,
-                Some(&preview_img),
-            );
-            let (mut rects, filtered_count) = detect_rects(
-                &thresh,
-                min_area_pct,
-                max_area_pct,
-                padding,
-                Some(&blurred),
-                bg_type,
-                used_th,
-            );
+            let try_obb = (threshold_mode != "fixed" || allow_auto_invert) && debug_mode == "original";
+            let obb_result = if try_obb {
+                obb::detect_obb_rects(&preview_img, padding)
+            } else {
+                None
+            };
+
+            let (mut blurred, mut thresh, mut rects, filtered_count) = if let Some(obb_rects) = obb_result {
+                (None, None, obb_rects, 0)
+            } else {
+                let (blurred, thresh, used_th) = process_preview(
+                    &gray_img,
+                    blur_kernel,
+                    threshold_val,
+                    bg_type,
+                    threshold_mode,
+                    morph_size,
+                    Some(&preview_img),
+                );
+                let (rects, filtered_count) = detect_rects(
+                    &thresh,
+                    min_area_pct,
+                    max_area_pct,
+                    padding,
+                    Some(&blurred),
+                    bg_type,
+                    used_th,
+                );
+                (Some(blurred), Some(thresh), rects, filtered_count)
+            };
 
             if auto_rotate && !rects.is_empty() {
                 predict_rects_with_cache(&state, sid, fid, &preview_img, &mut rects, true, bg_type, true);
@@ -643,19 +656,23 @@ fn handle_request(mut req: Request, state: SharedState) {
                     new_thumb = Some(url);
                     rects = rotate_rects_180(&rects, nw, nh);
                     if debug_mode == "threshold" || debug_mode == "blurred" {
-                        blurred = image::imageops::rotate180(&blurred);
-                        thresh = image::imageops::rotate180(&thresh);
+                        blurred = blurred.map(|b| image::imageops::rotate180(&b));
+                        thresh = thresh.map(|t| image::imageops::rotate180(&t));
                     }
                 }
             }
 
             let elapsed_ms = t0.elapsed().as_millis();
             let debug_b64 = if debug_mode == "threshold" {
-                encode_gray_png(&thresh)
+                thresh
+                    .as_ref()
+                    .and_then(encode_gray_png)
                     .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
                     .unwrap_or_default()
             } else if debug_mode == "blurred" {
-                encode_gray_png(&blurred)
+                blurred
+                    .as_ref()
+                    .and_then(encode_gray_png)
                     .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
                     .unwrap_or_default()
             } else {
