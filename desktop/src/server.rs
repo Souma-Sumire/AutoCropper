@@ -563,6 +563,7 @@ fn handle_request(mut req: Request, state: SharedState) {
             let sid = data.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
             let fid = data.get("file_id").and_then(|v| v.as_str()).unwrap_or("");
             let padding = data.get("padding").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
+            let auto_rotate = data.get("auto_rotate").and_then(|v| v.as_bool()).unwrap_or(true);
 
             let preview_opt = state
                 .read()
@@ -574,7 +575,7 @@ fn handle_request(mut req: Request, state: SharedState) {
             };
 
             let t0 = Instant::now();
-            let Some(rects) = obb::detect_obb_rects(&preview_img, padding) else {
+            let Some(mut rects) = obb::detect_obb_rects(&preview_img, padding) else {
                 respond_json(
                     req,
                     500,
@@ -583,9 +584,13 @@ fn handle_request(mut req: Request, state: SharedState) {
                 return;
             };
 
+            if !rects.is_empty() {
+                predict_rects_with_cache(&state, sid, fid, &preview_img, &mut rects, auto_rotate, "light", true);
+            }
+
             let elapsed_ms = t0.elapsed().as_millis();
             let log_msg = format!(
-                "OBB 检出照片 {} 张，耗时 {}ms。",
+                "OBB 检出照片 {} 张并完成朝向预判，耗时 {}ms。",
                 rects.len(),
                 elapsed_ms
             );
