@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>AutoCropper - 智能图像批量裁剪工作台</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=4.0">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.1">
 </head>
 <body>
     <div class="workbench-layout">
@@ -111,8 +111,26 @@
             </div>
 
             <div class="tool-grid">
+                <button id="restoreObbBtn" class="btn-tool" type="button" disabled>恢复识别</button>
                 <button id="reDetectBtn" class="btn-tool" type="button">重新检测</button>
-                <button id="syncParamsBtn" class="btn-tool" type="button">同步至全部</button>
+            </div>
+            <button id="syncParamsBtn" class="btn-tool btn-tool-full" type="button" disabled>同步参数至全部</button>
+
+            <div class="inspector-section">
+                <div class="section-header">
+                    <span>选框编辑</span>
+                </div>
+                <div class="tool-grid">
+                    <button id="undoBtn" class="btn-tool" type="button" disabled>撤销</button>
+                    <button id="redoBtn" class="btn-tool" type="button" disabled>重做</button>
+                </div>
+                <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>还原选中框</button>
+                <div class="tool-grid-3">
+                    <button id="rotateLeftBtn" class="btn-tool" type="button" disabled>左转 90°</button>
+                    <button id="rotateRightBtn" class="btn-tool" type="button" disabled>右转 90°</button>
+                    <button id="flip180Btn" class="btn-tool" type="button" disabled>翻转 180°</button>
+                </div>
+                <button id="deleteSelectedCropBtn" class="btn-ghost-danger btn-tool-full" type="button" disabled>删除选中框</button>
             </div>
 
             <details class="inspector-details">
@@ -122,6 +140,7 @@
                         <div class="sc-cell"><kbd>滚轮</kbd><span>缩放画布</span></div>
                         <div class="sc-cell"><kbd>中键/空格</kbd><span>平移画布</span></div>
                         <div class="sc-cell"><kbd>R</kbd><span>适配视图</span></div>
+                        <div class="sc-cell"><kbd>Shift+R</kbd><span>还原选框</span></div>
                         <div class="sc-cell"><kbd>Ctrl+A</kbd><span>全选选框</span></div>
                         <div class="sc-cell"><kbd>Del</kbd><span>删除选框</span></div>
                         <div class="sc-cell"><kbd>Ctrl+Z/Y</kbd><span>撤销/重做</span></div>
@@ -219,6 +238,6 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=4.0"></script>
+    <script src="/static/js/app.js?v=4.1"></script>
 </body>
 </html>

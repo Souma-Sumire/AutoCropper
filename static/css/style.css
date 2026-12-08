@@ -913,6 +913,11 @@ img {
     transform: scale(0.98);
 }
 
+.btn-ghost-danger:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
 .btn-mini {
     height: 28px;
     background-color: var(--bg-input);
@@ -934,11 +939,24 @@ img {
     transform: scale(0.98);
 }
 
+.inspector-section {
+    border-top: 1px solid var(--border-color);
+    padding-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
 .tool-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
-    margin-top: 4px;
+}
+
+.tool-grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
 }
 
 .btn-tool {
@@ -957,12 +975,21 @@ img {
     transition: background-color 0.12s ease, transform 0.08s ease;
 }
 
-.btn-tool:hover {
+.btn-tool-full {
+    width: 100%;
+}
+
+.btn-tool:hover:not(:disabled) {
     background-color: var(--bg-hover);
 }
 
-.btn-tool:active {
+.btn-tool:active:not(:disabled) {
     transform: scale(0.98);
+}
+
+.btn-tool:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
 }
 
 .tool-divider {

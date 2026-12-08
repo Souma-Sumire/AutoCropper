@@ -63,8 +63,16 @@ const panelRight = document.getElementById('panelRight');
 const autoRotateCheck = document.getElementById('autoRotateCheck');
 const paddingRange = document.getElementById('paddingRange');
 const paddingNum = document.getElementById('paddingNum');
+const restoreObbBtn = document.getElementById('restoreObbBtn');
 const reDetectBtn = document.getElementById('reDetectBtn');
 const syncParamsBtn = document.getElementById('syncParamsBtn');
+const undoBtn = document.getElementById('undoBtn');
+const redoBtn = document.getElementById('redoBtn');
+const resetSelectedCropBtn = document.getElementById('resetSelectedCropBtn');
+const rotateLeftBtn = document.getElementById('rotateLeftBtn');
+const rotateRightBtn = document.getElementById('rotateRightBtn');
+const flip180Btn = document.getElementById('flip180Btn');
+const deleteSelectedCropBtn = document.getElementById('deleteSelectedCropBtn');
 
 const consoleToggle = document.getElementById('consoleToggle');
 const consoleDrawer = document.getElementById('consoleDrawer');
@@ -316,6 +324,8 @@ function saveWorkspaceState(isManual = false) {
                 height: f.height,
                 params: f.params,
                 rects: f.rects || [],
+                initialRects: Array.isArray(f.initialRects) ? f.initialRects : null,
+                initialPadding: (typeof f.initialPadding === 'number') ? f.initialPadding : null,
                 debugMode: f.debugMode || 'original',
                 selectedCropIndex: f.selectedCropIndex,
                 selectedCropIndices: Array.from(f.selectedCropIndices || [])
@@ -395,6 +405,10 @@ async function restoreWorkspaceState() {
                 height: f.height,
                 thumbnail: `/api/get_file_preview?session_id=${sessionId}&file_id=${fid}`,
                 rects: f.rects || [],
+                initialRects: Array.isArray(f.initialRects) ? f.initialRects : null,
+                initialPadding: (typeof f.initialPadding === 'number')
+                    ? f.initialPadding
+                    : ((f.params && typeof f.params.padding === 'number') ? f.params.padding : 5),
                 undoStack: [],
                 redoStack: [],
                 detected: true,
@@ -895,6 +909,8 @@ async function handleFiles(files) {
                     height: data.height,
                     thumbnail: data.thumbnail,
                     rects: [],
+                    initialRects: null,
+                    initialPadding: 5,
                     undoStack: [],
                     redoStack: [],
                     detected: false,
@@ -988,6 +1004,7 @@ function renderWorkspaceHeader() {
     }
     if (prevFileBtn) prevFileBtn.disabled = idx <= 0;
     if (nextFileBtn) nextFileBtn.disabled = idx >= sortedIds.length - 1;
+    updateInspectorActionStates();
 }
 
 function bindInspectorEvents() {
@@ -997,6 +1014,7 @@ function bindInspectorEvents() {
             filesMap[currentFileId].params.auto_rotate = e.target.checked;
             drawCanvas(currentFileId);
             renderCropPreviews(currentFileId);
+            scheduleAutoSaveState();
         });
     }
 
@@ -1007,7 +1025,7 @@ function bindInspectorEvents() {
         const startPadDrag = () => {
             if (!currentFileId || !filesMap[currentFileId]) return;
             paddingDragging = true;
-            pendingPaddingSnapshot = JSON.parse(JSON.stringify(filesMap[currentFileId].rects || []));
+            pendingPaddingSnapshot = createSnapshot(currentFileId);
         };
         paddingRange.addEventListener('mousedown', startPadDrag);
         paddingRange.addEventListener('touchstart', startPadDrag, { passive: true });
@@ -1024,16 +1042,19 @@ function bindInspectorEvents() {
 
             if (delta !== 0) {
                 applyPaddingDelta(fid, delta);
+                updateInspectorActionStates();
             }
         });
 
         const finishPaddingDrag = () => {
             if (paddingDragging && currentFileId && filesMap[currentFileId]) {
                 paddingDragging = false;
-                if (pendingPaddingSnapshot) {
+                if (pendingPaddingSnapshot && pendingPaddingSnapshot.padding !== filesMap[currentFileId].params.padding) {
                     pushUndoState(currentFileId, pendingPaddingSnapshot);
-                    pendingPaddingSnapshot = null;
+                    scheduleAutoSaveState();
                 }
+                pendingPaddingSnapshot = null;
+                updateInspectorActionStates();
             }
         };
         paddingRange.addEventListener('change', finishPaddingDrag);
@@ -1049,13 +1070,19 @@ function bindInspectorEvents() {
 
             const oldPadding = filesMap[fid].params.padding !== undefined ? filesMap[fid].params.padding : 5;
             const delta = newPadding - oldPadding;
-            filesMap[fid].params.padding = newPadding;
 
             if (delta !== 0) {
                 pushUndoState(fid);
+                filesMap[fid].params.padding = newPadding;
                 applyPaddingDelta(fid, delta);
+                scheduleAutoSaveState();
+                updateInspectorActionStates();
             }
         });
+    }
+
+    if (restoreObbBtn) {
+        restoreObbBtn.addEventListener('click', () => restoreInitialObbRects());
     }
 
     if (reDetectBtn) {
@@ -1063,7 +1090,7 @@ function bindInspectorEvents() {
             if (!currentFileId || !filesMap[currentFileId]) return;
             const fileData = filesMap[currentFileId];
             log(`[${fileData.name}] 重新执行自动检测...`);
-            requestPreview(currentFileId, false);
+            requestPreview(currentFileId, false, { recordUndo: true, replaceClean: true, notify: true });
         });
     }
 
@@ -1075,12 +1102,34 @@ function bindInspectorEvents() {
             Object.keys(filesMap).forEach(fid => {
                 if (fid !== currentFileId) {
                     filesMap[fid].params = { ...srcParams };
-                    requestPreview(fid, false);
+                    requestPreview(fid, false, { recordUndo: true, replaceClean: true });
                 }
             });
             showToast('已将当前参数同步至全部图片');
             log(`已将 [${fileData.name}] 的参数同步到其他所有图片。`);
         });
+    }
+
+    if (undoBtn) {
+        undoBtn.addEventListener('click', () => undo());
+    }
+    if (redoBtn) {
+        redoBtn.addEventListener('click', () => redo());
+    }
+    if (resetSelectedCropBtn) {
+        resetSelectedCropBtn.addEventListener('click', () => resetSelectedCropsToObb());
+    }
+    if (rotateLeftBtn) {
+        rotateLeftBtn.addEventListener('click', () => rotateSelectedCrop(-90));
+    }
+    if (rotateRightBtn) {
+        rotateRightBtn.addEventListener('click', () => rotateSelectedCrop(90));
+    }
+    if (flip180Btn) {
+        flip180Btn.addEventListener('click', () => rotateSelectedCrop(180));
+    }
+    if (deleteSelectedCropBtn) {
+        deleteSelectedCropBtn.addEventListener('click', () => deleteSelectedCrop());
     }
 
     if (resetViewBtn) {
@@ -1161,7 +1210,156 @@ function mergeRectsPreserveFlip(oldRects, newRects) {
     });
 }
 
-function requestPreview(fileId, skipCropPreviews = false) {
+function cloneRects(rects) {
+    return JSON.parse(JSON.stringify(rects || []));
+}
+
+function tagObbRects(rects) {
+    return (rects || []).map((rect, idx) => ({
+        ...rect,
+        orient: (typeof rect.orient === 'number') ? ((rect.orient % 360) + 360) % 360 : 0,
+        excluded: !!rect.excluded,
+        _userOrientModified: false,
+        _obbId: `obb_${idx}`
+    }));
+}
+
+function storeInitialObbBaseline(fileData, taggedRects) {
+    fileData.initialRects = cloneRects(taggedRects);
+    fileData.initialPadding = (fileData.params && typeof fileData.params.padding === 'number')
+        ? fileData.params.padding
+        : 5;
+}
+
+function isRectSameAsInitial(rect, initRect) {
+    if (!rect || !initRect) return false;
+    if (getRectOrient(rect) !== getRectOrient(initRect)) return false;
+    if (!!rect.excluded !== !!initRect.excluded) return false;
+    if (
+        Math.abs((rect.x || 0) - (initRect.x || 0)) > 1 ||
+        Math.abs((rect.y || 0) - (initRect.y || 0)) > 1 ||
+        Math.abs((rect.w || 0) - (initRect.w || 0)) > 1 ||
+        Math.abs((rect.h || 0) - (initRect.h || 0)) > 1
+    ) {
+        return false;
+    }
+    const r1 = rect.rotated;
+    const r2 = initRect.rotated;
+    if (r1 && r2) {
+        const angDiff = Math.abs((((r1.angle || 0) - (r2.angle || 0)) % 360 + 540) % 360 - 180);
+        if (
+            Math.abs((r1.cx || 0) - (r2.cx || 0)) > 0.5 ||
+            Math.abs((r1.cy || 0) - (r2.cy || 0)) > 0.5 ||
+            Math.abs((r1.w || 0) - (r2.w || 0)) > 0.5 ||
+            Math.abs((r1.h || 0) - (r2.h || 0)) > 0.5 ||
+            angDiff > 0.05
+        ) {
+            return false;
+        }
+    } else if (!!r1 !== !!r2) {
+        return false;
+    }
+    return true;
+}
+
+function getSelectedCropIndices(fileData) {
+    if (!fileData) return [];
+    const rects = fileData.rects || [];
+    const raw = (fileData.selectedCropIndices && fileData.selectedCropIndices.size > 0)
+        ? Array.from(fileData.selectedCropIndices)
+        : (fileData.selectedCropIndex >= 0 ? [fileData.selectedCropIndex] : []);
+    return Array.from(new Set(raw.filter(i => i >= 0 && i < rects.length))).sort((a, b) => a - b);
+}
+
+function isFileModifiedFromInitial(fileData) {
+    if (!fileData || !Array.isArray(fileData.initialRects)) return false;
+    const curPad = (fileData.params && typeof fileData.params.padding === 'number') ? fileData.params.padding : 5;
+    if (typeof fileData.initialPadding === 'number' && curPad !== fileData.initialPadding) {
+        return true;
+    }
+    const curRects = fileData.rects || [];
+    const initRects = fileData.initialRects;
+    if (curRects.length !== initRects.length) return true;
+    for (let i = 0; i < curRects.length; i++) {
+        if (curRects[i]._obbId !== initRects[i]._obbId) return true;
+        if (!isRectSameAsInitial(curRects[i], initRects[i])) return true;
+    }
+    return false;
+}
+
+function canResetSelectedCrops(fileData) {
+    if (!fileData || !Array.isArray(fileData.initialRects)) return false;
+    const initMap = new Map(fileData.initialRects.map(r => [r._obbId, r]));
+    const selIndices = getSelectedCropIndices(fileData);
+    return selIndices.some(idx => {
+        const rect = fileData.rects[idx];
+        const initRect = rect && rect._obbId ? initMap.get(rect._obbId) : null;
+        return !!initRect && !isRectSameAsInitial(rect, initRect);
+    });
+}
+
+function updateInspectorActionStates() {
+    const fileData = (currentFileId && filesMap[currentFileId]) ? filesMap[currentFileId] : null;
+    const selCount = fileData ? getSelectedCropIndices(fileData).length : 0;
+    const fileCount = Object.keys(filesMap).length;
+
+    if (restoreObbBtn) restoreObbBtn.disabled = !fileData || !isFileModifiedFromInitial(fileData);
+    if (syncParamsBtn) syncParamsBtn.disabled = !fileData || fileCount <= 1;
+    if (undoBtn) undoBtn.disabled = !fileData || !fileData.undoStack || fileData.undoStack.length === 0;
+    if (redoBtn) redoBtn.disabled = !fileData || !fileData.redoStack || fileData.redoStack.length === 0;
+    if (resetSelectedCropBtn) resetSelectedCropBtn.disabled = !fileData || !canResetSelectedCrops(fileData);
+    if (rotateLeftBtn) rotateLeftBtn.disabled = selCount === 0;
+    if (rotateRightBtn) rotateRightBtn.disabled = selCount === 0;
+    if (flip180Btn) flip180Btn.disabled = selCount === 0;
+    if (deleteSelectedCropBtn) deleteSelectedCropBtn.disabled = selCount === 0;
+}
+
+function restoreInitialObbRects(fileId = currentFileId) {
+    if (!fileId || !filesMap[fileId]) return;
+    const fileData = filesMap[fileId];
+    if (!Array.isArray(fileData.initialRects) || !isFileModifiedFromInitial(fileData)) return;
+
+    pushUndoState(fileId);
+    fileData.rects = cloneRects(fileData.initialRects);
+    if (typeof fileData.initialPadding === 'number') {
+        fileData.params.padding = fileData.initialPadding;
+        syncInspectorControls(fileData.params);
+    }
+
+    fileData.selectedCropIndices = new Set(fileData.rects.length > 0 ? [0] : []);
+    fileData.selectedCropIndex = fileData.rects.length > 0 ? 0 : -1;
+
+    updateFileUiAfterRectsChange();
+    showToast('已恢复为 OBB 初始识别区域（Ctrl+Z 可撤销）');
+    log(`[${fileData.name}] 已恢复为 OBB 初始识别区域 (${fileData.rects.length} 个选框)。`);
+}
+
+function resetSelectedCropsToObb(fileId = currentFileId) {
+    if (!fileId || !filesMap[fileId]) return;
+    const fileData = filesMap[fileId];
+    if (!Array.isArray(fileData.initialRects)) return;
+
+    const initMap = new Map(fileData.initialRects.map(r => [r._obbId, r]));
+    const selIndices = getSelectedCropIndices(fileData);
+    const toReset = selIndices.filter(idx => {
+        const rect = fileData.rects[idx];
+        const initRect = rect && rect._obbId ? initMap.get(rect._obbId) : null;
+        return !!initRect && !isRectSameAsInitial(rect, initRect);
+    });
+    if (toReset.length === 0) return;
+
+    pushUndoState(fileId);
+    toReset.forEach(idx => {
+        const initRect = initMap.get(fileData.rects[idx]._obbId);
+        fileData.rects[idx] = cloneRects([initRect])[0];
+    });
+
+    updateFileUiAfterRectsChange();
+    showToast(`已还原 ${toReset.length} 个选中框至 OBB 识别区域`);
+    log(`[${fileData.name}] 已将选中的 ${toReset.length} 个裁剪框还原为 OBB 初始识别区域。`);
+}
+
+function requestPreview(fileId, skipCropPreviews = false, options = {}) {
     const targetId = fileId || currentFileId;
     if (!sessionId || !targetId || !filesMap[targetId]) return;
 
@@ -1197,23 +1395,38 @@ function requestPreview(fileId, skipCropPreviews = false) {
             return;
         }
 
+        if (options.recordUndo && fileData.detected) {
+            pushUndoState(targetId);
+        }
+
+        const taggedRects = tagObbRects(data.rects);
         if (data.image_rotated && data.thumbnail) {
             fileData.thumbnail = data.thumbnail;
             fileData._cachedImg = null;
-            fileData.rects = data.rects;
+            fileData.rects = cloneRects(taggedRects);
+            storeInitialObbBaseline(fileData, taggedRects);
             const fileThumbImg = document.getElementById(`thumb-${targetId}`);
             if (fileThumbImg) fileThumbImg.src = data.thumbnail;
             showToast(`[${fileData.name}] 超过半数切片倒置，已自动翻转大图`, 3500);
+        } else if (!fileData.detected || options.replaceClean) {
+            fileData.rects = cloneRects(taggedRects);
+            storeInitialObbBaseline(fileData, taggedRects);
         } else {
-            fileData.rects = mergeRectsPreserveFlip(fileData.rects, data.rects);
+            fileData.rects = mergeRectsPreserveFlip(fileData.rects, taggedRects);
         }
         fileData.debugImgSrc = data.debug_image;
         fileData.detected = true;
 
         if (!fileData.selectedCropIndices) fileData.selectedCropIndices = new Set();
+        const validSel = Array.from(fileData.selectedCropIndices).filter(i => i >= 0 && i < fileData.rects.length);
+        fileData.selectedCropIndices = new Set(validSel);
         if (fileData.rects.length > 0 && fileData.selectedCropIndices.size === 0) {
             fileData.selectedCropIndices.add(0);
             fileData.selectedCropIndex = 0;
+        } else if (fileData.rects.length === 0) {
+            fileData.selectedCropIndex = -1;
+        } else {
+            fileData.selectedCropIndex = Array.from(fileData.selectedCropIndices)[0];
         }
 
         const validCount = (fileData.rects || []).filter(r => !r.excluded).length;
@@ -1224,6 +1437,11 @@ function requestPreview(fileId, skipCropPreviews = false) {
         if (!skipCropPreviews) renderCropPreviews(targetId);
 
         updateBatchSummary();
+        updateInspectorActionStates();
+        scheduleAutoSaveState();
+        if (options.notify) {
+            showToast(`重新检测完成，检出 ${validCount} 个区域（Ctrl+Z 可撤销）`);
+        }
     })
     .catch(err => {
         if (err.name === 'AbortError') return;
@@ -1250,29 +1468,33 @@ function silentRequestPreview(fileId) {
     .then(res => res.json())
     .then(data => {
         if (!data.error) {
+            const taggedRects = tagObbRects(data.rects);
             if (data.image_rotated && data.thumbnail) {
                 fileData.thumbnail = data.thumbnail;
                 fileData._cachedImg = null;
-                fileData.rects = data.rects;
+                fileData.rects = cloneRects(taggedRects);
                 const fileThumbImg = document.getElementById(`thumb-${fileId}`);
                 if (fileThumbImg) fileThumbImg.src = data.thumbnail;
                 showToast(`[${fileData.name}] 超过半数切片倒置，已自动翻转大图`, 3500);
             } else {
-                fileData.rects = mergeRectsPreserveFlip(fileData.rects, data.rects);
+                fileData.rects = cloneRects(taggedRects);
             }
+            storeInitialObbBaseline(fileData, taggedRects);
             fileData.debugImgSrc = null;
             fileData.detected = true;
-            fileData.selectedCropIndices = new Set(data.rects.length > 0 ? [0] : []);
-            fileData.selectedCropIndex = data.rects.length > 0 ? 0 : -1;
+            fileData.selectedCropIndices = new Set(fileData.rects.length > 0 ? [0] : []);
+            fileData.selectedCropIndex = fileData.rects.length > 0 ? 0 : -1;
 
             const badge = document.getElementById(`badge-${fileId}`);
-            if (badge) badge.innerText = data.rects.length;
+            if (badge) badge.innerText = fileData.rects.length;
 
             drawCanvas(fileId);
             renderCropPreviews(fileId);
 
             updateBatchSummary();
-            log(`[${fileData.name}] 检出有效子图数: ${data.rects.length}`);
+            updateInspectorActionStates();
+            scheduleAutoSaveState();
+            log(`[${fileData.name}] 检出有效子图数: ${fileData.rects.length}`);
         }
     });
 }
@@ -1447,6 +1669,7 @@ function selectCrop(index, isMulti = false) {
 
     drawCanvas(currentFileId);
     updateCropSelectionVisuals(currentFileId);
+    updateInspectorActionStates();
 }
 
 const MAX_UNDO_STACK = 40;
@@ -1457,7 +1680,8 @@ function createSnapshot(fileId) {
     return {
         rects: JSON.parse(JSON.stringify(fileData.rects || [])),
         selectedCropIndex: fileData.selectedCropIndex,
-        selectedCropIndices: Array.from(fileData.selectedCropIndices || [])
+        selectedCropIndices: Array.from(fileData.selectedCropIndices || []),
+        padding: (fileData.params && typeof fileData.params.padding === 'number') ? fileData.params.padding : 5
     };
 }
 
@@ -1473,6 +1697,9 @@ function pushUndoState(fileId, snapshot) {
         fileData.undoStack.shift();
     }
     fileData.redoStack = [];
+    if (fileId === currentFileId) {
+        updateInspectorActionStates();
+    }
 }
 
 function undo() {
@@ -1489,6 +1716,10 @@ function undo() {
 
     const prevState = fileData.undoStack.pop();
     fileData.rects = JSON.parse(JSON.stringify(prevState.rects || []));
+    if (typeof prevState.padding === 'number') {
+        fileData.params.padding = prevState.padding;
+        syncInspectorControls(fileData.params);
+    }
     const validPrevIndices = (prevState.selectedCropIndices || (prevState.selectedCropIndex >= 0 ? [prevState.selectedCropIndex] : []))
         .filter(i => i >= 0 && i < fileData.rects.length);
     fileData.selectedCropIndices = new Set(validPrevIndices);
@@ -1514,6 +1745,10 @@ function redo() {
 
     const nextState = fileData.redoStack.pop();
     fileData.rects = JSON.parse(JSON.stringify(nextState.rects || []));
+    if (typeof nextState.padding === 'number') {
+        fileData.params.padding = nextState.padding;
+        syncInspectorControls(fileData.params);
+    }
     const validNextIndices = (nextState.selectedCropIndices || (nextState.selectedCropIndex >= 0 ? [nextState.selectedCropIndex] : []))
         .filter(i => i >= 0 && i < fileData.rects.length);
     fileData.selectedCropIndices = new Set(validNextIndices);
@@ -1534,6 +1769,7 @@ function updateFileUiAfterRectsChange() {
     if (badge) badge.innerText = validCount;
 
     updateBatchSummary();
+    updateInspectorActionStates();
     drawCanvas(currentFileId);
     renderCropPreviews(currentFileId);
     scheduleAutoSaveState();
@@ -1545,11 +1781,10 @@ function rotateSelectedCrop(deltaDeg) {
     const rects = fileData.rects || [];
     if (rects.length === 0) return;
 
-    pushUndoState(currentFileId);
+    const selIndices = getSelectedCropIndices(fileData);
+    if (selIndices.length === 0) return;
 
-    const selIndices = (fileData.selectedCropIndices && fileData.selectedCropIndices.size > 0)
-        ? Array.from(fileData.selectedCropIndices)
-        : [fileData.selectedCropIndex >= 0 ? fileData.selectedCropIndex : 0];
+    pushUndoState(currentFileId);
 
     selIndices.forEach(idx => {
         if (rects[idx]) {
@@ -1560,8 +1795,7 @@ function rotateSelectedCrop(deltaDeg) {
         }
     });
 
-    drawCanvas();
-    renderCropPreviews();
+    updateFileUiAfterRectsChange();
     log(`[${fileData.name}] 旋转选中的 ${selIndices.length} 个裁剪框 (${deltaDeg > 0 ? '+' : ''}${deltaDeg}°)。`);
 }
 
@@ -2482,8 +2716,10 @@ window.addEventListener('mouseup', (e) => {
         } else {
             updateCropSelectionVisuals(currentFileId);
         }
+        updateInspectorActionStates();
     } else {
         updateCropSelectionVisuals(currentFileId);
+        updateInspectorActionStates();
     }
 
     transformState.mode = 'none';
@@ -2557,7 +2793,9 @@ window.addEventListener('keydown', (e) => {
         }
         if (key === 'r') {
             e.preventDefault();
-            if (currentFileId && filesMap[currentFileId] && filesMap[currentFileId]._cachedImg) {
+            if (e.shiftKey) {
+                resetSelectedCropsToObb();
+            } else if (currentFileId && filesMap[currentFileId] && filesMap[currentFileId]._cachedImg) {
                 resetCanvasView(filesMap[currentFileId]._cachedImg);
                 drawCanvas(currentFileId);
             }
