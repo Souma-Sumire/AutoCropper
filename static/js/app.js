@@ -694,8 +694,9 @@ uploadBtn.addEventListener('click', async () => {
             if (data.cancelled) return;
             if (data.files && data.files.length > 0) {
                 if (!sessionId && data.session_id) sessionId = data.session_id;
-                const firstId = data.files[0].file_id;
-                for (const item of data.files) {
+                const sortedFiles = [...data.files].sort((a, b) => naturalCompare(a.filename || '', b.filename || ''));
+                const firstId = sortedFiles[0].file_id;
+                for (const item of sortedFiles) {
                     filesMap[item.file_id] = {
                         name: item.filename,
                         source_path: item.source_path || '',
@@ -722,18 +723,22 @@ uploadBtn.addEventListener('click', async () => {
                 renderFileList();
                 updateBatchSummary();
                 updateExportPathUi();
-                if (!currentFileId && firstId) {
-                    selectFile(firstId);
-                }
+                showToast(`已成功添加 ${sortedFiles.length} 张本地图片`);
+                log(`已成功添加 ${sortedFiles.length} 张图片，原图目录: ${sortedFiles[0].source_dir || '本地'}`);
                 (async () => {
-                    for (const item of data.files) {
-                        await silentRequestPreview(item.file_id);
+                    for (let i = 0; i < sortedFiles.length; i++) {
+                        const fid = sortedFiles[i].file_id;
+                        await silentRequestPreview(fid);
+                        if (!currentFileId && i === 0) {
+                            selectFile(fid);
+                        }
+                    }
+                    if (!currentFileId && firstId && filesMap[firstId]) {
+                        selectFile(firstId);
                     }
                     renderFileList();
                     updateBatchSummary();
                 })();
-                showToast(`已成功添加 ${data.files.length} 张本地图片`);
-                log(`已成功添加 ${data.files.length} 张图片，原图目录: ${data.files[0].source_dir || '本地'}`);
                 return;
             }
         }
