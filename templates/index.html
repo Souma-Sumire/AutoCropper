@@ -50,10 +50,13 @@
                             <span id="workspaceFileName" class="workspace-file-name"></span>
                             <span id="workspaceFileDim" class="workspace-file-dim"></span>
                         </div>
-                        <div class="workspace-nav" id="workspaceNav" style="display: none;">
-                            <button id="prevFileBtn" class="btn-nav" type="button">上一张</button>
-                            <span id="workspacePageIndex" class="workspace-page-index">1 / 1</span>
-                            <button id="nextFileBtn" class="btn-nav" type="button">下一张</button>
+                        <div class="workspace-nav">
+                            <button id="resetViewBtn" class="btn-nav" type="button">适配视图</button>
+                            <div id="workspaceFilePager" class="workspace-nav" style="display: none;">
+                                <button id="prevFileBtn" class="btn-nav" type="button">上一张</button>
+                                <span id="workspacePageIndex" class="workspace-page-index">1 / 1</span>
+                                <button id="nextFileBtn" class="btn-nav" type="button">下一张</button>
+                            </div>
                         </div>
                     </div>
                     <div class="workspace-canvas-box">
@@ -116,6 +119,9 @@
                 <summary class="inspector-summary">快捷键</summary>
                 <div class="inspector-details-body">
                     <div class="shortcut-grid">
+                        <div class="sc-cell"><kbd>滚轮</kbd><span>缩放画布</span></div>
+                        <div class="sc-cell"><kbd>中键/空格</kbd><span>平移画布</span></div>
+                        <div class="sc-cell"><kbd>R</kbd><span>适配视图</span></div>
                         <div class="sc-cell"><kbd>Ctrl+A</kbd><span>全选选框</span></div>
                         <div class="sc-cell"><kbd>Del</kbd><span>删除选框</span></div>
                         <div class="sc-cell"><kbd>Ctrl+Z/Y</kbd><span>撤销/重做</span></div>

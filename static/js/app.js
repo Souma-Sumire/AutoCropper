@@ -43,13 +43,21 @@ const canvasViewport = document.getElementById('canvasViewport');
 const workspaceView = document.getElementById('workspaceView');
 const workspaceFileName = document.getElementById('workspaceFileName');
 const workspaceFileDim = document.getElementById('workspaceFileDim');
-const workspaceNav = document.getElementById('workspaceNav');
+const workspaceFilePager = document.getElementById('workspaceFilePager');
+const resetViewBtn = document.getElementById('resetViewBtn');
 const prevFileBtn = document.getElementById('prevFileBtn');
 const nextFileBtn = document.getElementById('nextFileBtn');
 const workspacePageIndex = document.getElementById('workspacePageIndex');
 const mainCropStrip = document.getElementById('mainCropStrip');
 const dropZone = document.getElementById('dropZone');
 const mainCanvas = document.getElementById('mainCanvas');
+const canvasBox = mainCanvas ? mainCanvas.parentElement : null;
+
+let viewX = 0;
+let viewY = 0;
+let viewScale = 1;
+let isSpaceDown = false;
+let viewInitializedForFileId = null;
 
 const panelRight = document.getElementById('panelRight');
 const autoRotateCheck = document.getElementById('autoRotateCheck');
@@ -972,8 +980,8 @@ function renderWorkspaceHeader() {
     if (workspaceFileDim) workspaceFileDim.innerText = `${fileData.width}×${fileData.height}`;
 
     const idx = sortedIds.indexOf(currentFileId);
-    if (workspaceNav) {
-        workspaceNav.style.display = sortedIds.length > 1 ? 'flex' : 'none';
+    if (workspaceFilePager) {
+        workspaceFilePager.style.display = sortedIds.length > 1 ? 'flex' : 'none';
     }
     if (workspacePageIndex) {
         workspacePageIndex.innerText = `${idx + 1} / ${sortedIds.length}`;
@@ -1075,6 +1083,16 @@ function bindInspectorEvents() {
         });
     }
 
+    if (resetViewBtn) {
+        resetViewBtn.addEventListener('click', () => {
+            if (!currentFileId || !filesMap[currentFileId]) return;
+            const img = filesMap[currentFileId]._cachedImg;
+            if (img) {
+                resetCanvasView(img);
+                drawCanvas(currentFileId);
+            }
+        });
+    }
     if (prevFileBtn) {
         prevFileBtn.addEventListener('click', () => navigateToSiblingFile(-1));
     }
@@ -1892,12 +1910,40 @@ function updateRectFromParams(rect, cx, cy, w, h, angle) {
 
 function getCanvasCoords(canvas, e) {
     const r = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / r.width;
-    const scaleY = canvas.height / r.height;
     return {
-        x: (e.clientX - r.left) * scaleX,
-        y: (e.clientY - r.top) * scaleY
+        x: (e.clientX - r.left - viewX) / (viewScale || 1),
+        y: (e.clientY - r.top - viewY) / (viewScale || 1)
     };
+}
+
+function fitMainCanvasSize() {
+    if (!mainCanvas || !canvasBox) return null;
+    const rect = canvasBox.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.max(1, Math.floor(rect.width * dpr));
+    const targetH = Math.max(1, Math.floor(rect.height * dpr));
+    if (mainCanvas.width !== targetW || mainCanvas.height !== targetH) {
+        mainCanvas.width = targetW;
+        mainCanvas.height = targetH;
+    }
+    const ctx = mainCanvas.getContext('2d');
+    if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    return rect;
+}
+
+function resetCanvasView(img) {
+    if (!img || !canvasBox) return;
+    const rect = canvasBox.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const pad = 18;
+    const sx = (rect.width - pad * 2) / img.width;
+    const sy = (rect.height - pad * 2) / img.height;
+    viewScale = Math.max(0.05, Math.min(sx, sy));
+    viewX = (rect.width - img.width * viewScale) / 2;
+    viewY = (rect.height - img.height * viewScale) / 2;
 }
 
 function getEdgeSnap(x, y) {
@@ -1917,10 +1963,9 @@ function hitTest(mx, my, fileId, canvas) {
     const rects = fileData.rects || [];
 
     const targetCanvas = canvas || mainCanvas;
-    const cssRect = targetCanvas.getBoundingClientRect();
-    const scale = targetCanvas.width / (cssRect.width || targetCanvas.width || 1);
-    const handleRadius = Math.max(10, Math.min(26, 12 * scale));
-    const rotateMargin = 32 * scale;
+    const s = viewScale || 1;
+    const handleRadius = 12 / s;
+    const rotateMargin = 28 / s;
 
     const selIdx = fileData.selectedCropIndex;
     if (selIdx >= 0 && selIdx < rects.length) {
@@ -2143,14 +2188,54 @@ function bindCanvasEvents(canvas) {
     if (!canvas || canvas._hasBound) return;
     canvas._hasBound = true;
 
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('auxclick', (e) => {
+        if (e.button === 1) e.preventDefault();
+    });
+
+    canvas.addEventListener('wheel', (e) => {
+        if (!currentFileId || !filesMap[currentFileId]) return;
+        const img = filesMap[currentFileId]._cachedImg;
+        if (!img) return;
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        const nextScale = Math.max(0.05, Math.min(20, viewScale * factor));
+        viewX = sx - (sx - viewX) * (nextScale / viewScale);
+        viewY = sy - (sy - viewY) * (nextScale / viewScale);
+        viewScale = nextScale;
+        drawCanvas(currentFileId);
+    }, { passive: false });
+
     canvas.addEventListener('mousedown', (e) => {
         if (!currentFileId || !filesMap[currentFileId]) return;
         activeCanvas = canvas;
+
+        if (e.button === 1 || e.button === 2 || (e.button === 0 && isSpaceDown)) {
+            e.preventDefault();
+            transformState = {
+                mode: 'pan',
+                startClientX: e.clientX,
+                startClientY: e.clientY,
+                startViewX: viewX,
+                startViewY: viewY
+            };
+            canvas.style.cursor = 'grabbing';
+            return;
+        }
+        if (e.button !== 0) return;
+
         handleCanvasMouseDown(e, currentFileId, canvas);
     });
 
     canvas.addEventListener('mousemove', (e) => {
         if (!currentFileId || !filesMap[currentFileId]) return;
+        if (isSpaceDown && transformState.mode === 'none') {
+            canvas.style.cursor = 'grab';
+            return;
+        }
         const { x, y } = getCanvasCoords(canvas, e);
 
         if (transformState.mode === 'none') {
@@ -2182,6 +2267,15 @@ window.addEventListener('mousemove', (e) => {
     if (!transformState || transformState.mode === 'none' || !currentFileId || !filesMap[currentFileId]) return;
     const fileData = filesMap[currentFileId];
     const targetCanvas = activeCanvas || mainCanvas;
+
+    if (transformState.mode === 'pan') {
+        targetCanvas.style.cursor = 'grabbing';
+        viewX = transformState.startViewX + (e.clientX - transformState.startClientX);
+        viewY = transformState.startViewY + (e.clientY - transformState.startClientY);
+        drawCanvas(currentFileId);
+        return;
+    }
+
     let { x, y } = getCanvasCoords(targetCanvas, e);
     const isCtrlPressed = e.ctrlKey || e.metaKey;
 
@@ -2314,6 +2408,12 @@ window.addEventListener('mouseup', (e) => {
     const fileData = filesMap[currentFileId];
     const targetCanvas = activeCanvas || mainCanvas;
 
+    if (transformState.mode === 'pan') {
+        targetCanvas.style.cursor = isSpaceDown ? 'grab' : 'default';
+        transformState.mode = 'none';
+        return;
+    }
+
     if (transformState.mode === 'marquee_select') {
         const x0 = Math.min(transformState.startX, transformState.currentX);
         const y0 = Math.min(transformState.startY, transformState.currentY);
@@ -2417,6 +2517,17 @@ window.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
+    if (code === 'Space') {
+        e.preventDefault();
+        if (!isSpaceDown) {
+            isSpaceDown = true;
+            if (mainCanvas && transformState.mode === 'none') {
+                mainCanvas.style.cursor = 'grab';
+            }
+        }
+        return;
+    }
+
     if (isCtrl && (key === 'a' || code === 'KeyA')) {
         e.preventDefault();
         selectAllCrops();
@@ -2444,7 +2555,13 @@ window.addEventListener('keydown', (e) => {
             navigateToSiblingFile(1);
             return;
         }
-        if (key === 'z') {
+        if (key === 'r') {
+            e.preventDefault();
+            if (currentFileId && filesMap[currentFileId] && filesMap[currentFileId]._cachedImg) {
+                resetCanvasView(filesMap[currentFileId]._cachedImg);
+                drawCanvas(currentFileId);
+            }
+        } else if (key === 'z') {
             e.preventDefault();
             rotateSelectedCrop(-90);
         } else if (key === 'c') {
@@ -2492,6 +2609,15 @@ window.addEventListener('keydown', (e) => {
     }
 });
 
+window.addEventListener('keyup', (e) => {
+    if (e.code === 'Space') {
+        isSpaceDown = false;
+        if (mainCanvas && transformState.mode === 'none') {
+            mainCanvas.style.cursor = 'default';
+        }
+    }
+});
+
 function drawCanvas(targetFileId) {
     const fileId = targetFileId || currentFileId;
     if (!fileId || !filesMap[fileId] || fileId !== currentFileId) return;
@@ -2512,12 +2638,18 @@ function drawCanvas(targetFileId) {
     }
 
     const render = (img) => {
-        if (canvas.width !== img.width || canvas.height !== img.height) {
-            canvas.width = img.width;
-            canvas.height = img.height;
-        } else {
-            canvasCtx.clearRect(0, 0, canvas.width, canvas.height);
+        const boxRect = fitMainCanvasSize();
+        if (!boxRect) return;
+
+        if (viewInitializedForFileId !== fileId) {
+            resetCanvasView(img);
+            viewInitializedForFileId = fileId;
         }
+
+        canvasCtx.clearRect(0, 0, boxRect.width, boxRect.height);
+        canvasCtx.save();
+        canvasCtx.translate(viewX, viewY);
+        canvasCtx.scale(viewScale, viewScale);
 
         canvasCtx.imageSmoothingEnabled = true;
         canvasCtx.imageSmoothingQuality = 'high';
@@ -2530,10 +2662,11 @@ function drawCanvas(targetFileId) {
             const dangerColor = '#dc2626';
             const rects = fileData.rects || [];
 
-            const calculatedLineWidth = Math.max(2, Math.round(canvas.width / 350));
-            const fontSize = Math.max(12, Math.round(canvas.width / 80));
-            const paddingOffset = Math.round(fontSize * 0.25);
-            const handlePx = Math.max(8, Math.min(22, Math.round(canvas.width / 140)));
+            const s = viewScale || 1;
+            const calculatedLineWidth = 1.6 / s;
+            const fontSize = 12 / s;
+            const paddingOffset = 3 / s;
+            const handlePx = 9 / s;
 
             const selIndices = fileData.selectedCropIndices || new Set();
 
@@ -2552,7 +2685,7 @@ function drawCanvas(targetFileId) {
                 }
 
                 canvasCtx.strokeStyle = currentStroke;
-                canvasCtx.lineWidth = calculatedLineWidth + (isSelected ? 1 : 0);
+                canvasCtx.lineWidth = calculatedLineWidth + (isSelected ? 0.8 / s : 0);
 
                 const hInfo = getTransformHandles(rect);
                 const pts = hInfo.corners;
@@ -2612,7 +2745,7 @@ function drawCanvas(targetFileId) {
                 if (isPrimary && fileId === currentFileId) {
                     canvasCtx.fillStyle = '#ffffff';
                     canvasCtx.strokeStyle = isExcluded ? dangerColor : '#1d4ed8';
-                    canvasCtx.lineWidth = 2;
+                    canvasCtx.lineWidth = 1.6 / s;
 
                     hInfo.handles.forEach(hp => {
                         canvasCtx.fillRect(hp[0] - handlePx / 2, hp[1] - handlePx / 2, handlePx, handlePx);
@@ -2635,8 +2768,8 @@ function drawCanvas(targetFileId) {
 
                 canvasCtx.save();
                 canvasCtx.strokeStyle = '#0284c7';
-                canvasCtx.lineWidth = 1.5;
-                canvasCtx.setLineDash([4, 4]);
+                canvasCtx.lineWidth = 1.5 / s;
+                canvasCtx.setLineDash([4 / s, 4 / s]);
                 canvasCtx.strokeRect(x0, y0, w0, h0);
                 canvasCtx.fillStyle = 'rgba(2, 132, 199, 0.12)';
                 canvasCtx.fillRect(x0, y0, w0, h0);
@@ -2651,13 +2784,14 @@ function drawCanvas(targetFileId) {
                 canvasCtx.save();
                 canvasCtx.strokeStyle = isExcludeDraw ? dangerColor : selectedColor;
                 canvasCtx.lineWidth = calculatedLineWidth;
-                canvasCtx.setLineDash([8, 6]);
+                canvasCtx.setLineDash([6 / s, 4 / s]);
                 canvasCtx.strokeRect(x0, y0, w0, h0);
                 canvasCtx.fillStyle = isExcludeDraw ? 'rgba(220, 38, 38, 0.18)' : 'rgba(37, 99, 235, 0.15)';
                 canvasCtx.fillRect(x0, y0, w0, h0);
                 canvasCtx.restore();
             }
         }
+        canvasCtx.restore();
     };
 
     if (fileData._cachedImg && fileData._cachedImgSrc === imageSrc && fileData._cachedImg.complete) {
