@@ -1,12 +1,11 @@
 use crate::cropper::{
-    decode_rgb, detect_rects, encode_gray_png, encode_image_bytes, estimate_best_threshold,
-    extract_crop, format_crop_name, process_preview, resize_to_limit, rgb_to_gray, rotate_rects_180,
-    RectItem,
+    decode_rgb, encode_image_bytes, extract_crop, format_crop_name, resize_to_limit,
+    rotate_rects_180, RectItem,
 };
 use crate::obb;
 use crate::orient;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use image::{GrayImage, RgbImage};
+use image::RgbImage;
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,7 +25,6 @@ pub struct StoredFile {
     pub source_dir: String,
     pub original: Arc<RgbImage>,
     pub preview: Arc<RgbImage>,
-    pub preview_gray: Arc<GrayImage>,
     pub preview_png_bytes: Vec<u8>,
     pub orient_cache: HashMap<(i32, i32, i32, i32, bool), i32>,
 }
@@ -84,8 +82,6 @@ fn store_image_in_memory(
     let file_id = Uuid::new_v4().to_string();
     let (w, h) = original_img.dimensions();
     let (preview_img, _) = resize_to_limit(&original_img, 1600);
-    let gray = rgb_to_gray(&preview_img);
-    let auto_thresh = estimate_best_threshold(&gray, "light");
     let preview_png_bytes = encode_image_bytes(&preview_img, "png", 95).unwrap_or_default();
 
     let resolved_source_dir = if !source_dir.trim().is_empty() {
@@ -103,7 +99,6 @@ fn store_image_in_memory(
         source_dir: resolved_source_dir.clone(),
         original: Arc::new(original_img),
         preview: Arc::new(preview_img),
-        preview_gray: Arc::new(gray),
         preview_png_bytes,
         orient_cache: HashMap::new(),
     };
@@ -130,8 +125,7 @@ fn store_image_in_memory(
         "source_dir": resolved_source_dir,
         "width": w,
         "height": h,
-        "thumbnail": thumb_url,
-        "suggested_threshold": auto_thresh
+        "thumbnail": thumb_url
     })
 }
 
@@ -321,13 +315,11 @@ fn invert_in_memory(state: &SharedState, session_id: &str, file_id: &str) -> Opt
     let file = guard.sessions.get_mut(session_id)?.get_mut(file_id)?;
     let rot_orig = image::imageops::rotate180(file.original.as_ref());
     let rot_prev = image::imageops::rotate180(file.preview.as_ref());
-    let rot_gray = rgb_to_gray(&rot_prev);
     let (w, h) = rot_prev.dimensions();
     let png_bytes = encode_image_bytes(&rot_prev, "png", 95).unwrap_or_default();
 
     file.original = Arc::new(rot_orig);
     file.preview = Arc::new(rot_prev);
-    file.preview_gray = Arc::new(rot_gray);
     file.preview_png_bytes = png_bytes;
     file.orient_cache.clear();
 
@@ -566,81 +558,37 @@ fn handle_request(mut req: Request, state: SharedState) {
             let _ = std::process::Command::new("explorer").arg(&target).spawn();
             respond_json(req, 200, json!({"success": true, "path": target.to_string_lossy()}));
         }
-        (Method::Post, "/api/estimate_threshold") => {
-            let data = read_json_body(&mut req);
-            let sid = data.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
-            let fid = data.get("file_id").and_then(|v| v.as_str()).unwrap_or("");
-            let bg_type = data.get("bg_type").and_then(|v| v.as_str()).unwrap_or("light");
-            let gray = state
-                .read()
-                .ok()
-                .and_then(|g| g.sessions.get(sid)?.get(fid).map(|f| f.preview_gray.clone()));
-            let Some(gimg) = gray else {
-                respond_json(req, 404, json!({"error": "找不到预览文件"}));
-                return;
-            };
-            let th = estimate_best_threshold(&gimg, bg_type);
-            respond_json(req, 200, json!({"threshold": th}));
-        }
         (Method::Post, "/api/preview") => {
             let data = read_json_body(&mut req);
             let sid = data.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
             let fid = data.get("file_id").and_then(|v| v.as_str()).unwrap_or("");
-            let blur_kernel = data.get("blur_kernel").and_then(|v| v.as_i64()).unwrap_or(3) as i32;
-            let threshold_val = data.get("threshold").and_then(|v| v.as_u64()).unwrap_or(200).min(255) as u8;
-            let threshold_mode = data.get("threshold_mode").and_then(|v| v.as_str()).unwrap_or("fixed");
-            let morph_size = data.get("morph_size").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let bg_type = data.get("bg_type").and_then(|v| v.as_str()).unwrap_or("light");
             let min_area_pct = data.get("min_area_pct").and_then(|v| v.as_f64()).unwrap_or(0.25);
             let max_area_pct = data.get("max_area_pct").and_then(|v| v.as_f64()).unwrap_or(80.0);
             let padding = data.get("padding").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-            let debug_mode = data.get("debug_mode").and_then(|v| v.as_str()).unwrap_or("original");
             let allow_auto_invert = data.get("allow_auto_invert").and_then(|v| v.as_bool()).unwrap_or(true);
             let auto_rotate = data.get("auto_rotate").and_then(|v| v.as_bool()).unwrap_or(true);
 
-            let pair = state.read().ok().and_then(|g| {
-                let f = g.sessions.get(sid)?.get(fid)?;
-                Some((f.preview.clone(), f.preview_gray.clone()))
-            });
-            let Some((preview_img, gray_img)) = pair else {
+            let preview_opt = state
+                .read()
+                .ok()
+                .and_then(|g| g.sessions.get(sid)?.get(fid).map(|f| f.preview.clone()));
+            let Some(preview_img) = preview_opt else {
                 respond_json(req, 404, json!({"error": "找不到预览文件，会话可能失效"}));
                 return;
             };
 
             let t0 = Instant::now();
-            let try_obb = threshold_mode == "obb" && debug_mode == "original";
-            let obb_result = if try_obb {
-                obb::detect_obb_rects(&preview_img, padding, min_area_pct, max_area_pct)
-            } else {
-                None
-            };
-
-            let (mut blurred, mut thresh, mut rects, filtered_count) = if let Some(obb_rects) = obb_result {
-                (None, None, obb_rects, 0)
-            } else {
-                let (blurred, thresh, used_th) = process_preview(
-                    &gray_img,
-                    blur_kernel,
-                    threshold_val,
-                    bg_type,
-                    threshold_mode,
-                    morph_size,
-                    Some(&preview_img),
+            let Some(mut rects) = obb::detect_obb_rects(&preview_img, padding, min_area_pct, max_area_pct) else {
+                respond_json(
+                    req,
+                    500,
+                    json!({"error": "OBB 模型未就绪，请确认 models/photo_obb.onnx 与 onnxruntime.dll 存在"}),
                 );
-                let (rects, filtered_count) = detect_rects(
-                    &thresh,
-                    min_area_pct,
-                    max_area_pct,
-                    padding,
-                    Some(&blurred),
-                    bg_type,
-                    used_th,
-                );
-                (Some(blurred), Some(thresh), rects, filtered_count)
+                return;
             };
 
             if auto_rotate && !rects.is_empty() {
-                predict_rects_with_cache(&state, sid, fid, &preview_img, &mut rects, true, bg_type, true);
+                predict_rects_with_cache(&state, sid, fid, &preview_img, &mut rects, true, "light", true);
             }
 
             let valid_count = rects.iter().filter(|r| !r.excluded).count();
@@ -655,48 +603,24 @@ fn handle_request(mut req: Request, state: SharedState) {
                     image_rotated = true;
                     new_thumb = Some(url);
                     rects = rotate_rects_180(&rects, nw, nh);
-                    if debug_mode == "threshold" || debug_mode == "blurred" {
-                        blurred = blurred.map(|b| image::imageops::rotate180(&b));
-                        thresh = thresh.map(|t| image::imageops::rotate180(&t));
-                    }
                 }
             }
 
             let elapsed_ms = t0.elapsed().as_millis();
-            let debug_b64 = if debug_mode == "threshold" {
-                thresh
-                    .as_ref()
-                    .and_then(encode_gray_png)
-                    .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
-                    .unwrap_or_default()
-            } else if debug_mode == "blurred" {
-                blurred
-                    .as_ref()
-                    .and_then(encode_gray_png)
-                    .map(|b| format!("data:image/png;base64,{}", B64.encode(b)))
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-
             let invert_notice = if image_rotated {
                 format!(" 检测到超过半数切片倒置（{}/{}），已将大图旋转180°正向放置。", inverted_count, valid_count)
             } else {
                 String::new()
             };
             let log_msg = format!(
-                "检测到轮廓 {} 个。保留 {} 个，过滤噪点 {} 个。模式: {}，耗时: {}ms。{}",
-                rects.len() + filtered_count,
+                "OBB 检出照片 {} 张，耗时 {}ms。{}",
                 rects.len(),
-                filtered_count,
-                threshold_mode,
                 elapsed_ms,
                 invert_notice
             );
 
             let mut resp = json!({
                 "rects": rects,
-                "debug_image": debug_b64,
                 "log": log_msg,
                 "image_rotated": image_rotated
             });
@@ -972,9 +896,6 @@ fn handle_request(mut req: Request, state: SharedState) {
             }
             respond_json(req, 200, json!({"success": true, "message": "会话内存缓存已清除"}));
         }
-        (Method::Post, "/api/cleanup") => {
-            respond_json(req, 200, json!({"success": true, "cleaned_count": 0, "freed_mb": 0.0, "message": "纯内存引擎无需磁盘清理。"}));
-        }
         _ => {
             respond_json(req, 404, json!({"error": "未找到接口"}));
         }
@@ -1012,7 +933,6 @@ mod tests {
             h: 400,
             orient: 0,
             excluded: false,
-            flip180: None,
             rotated: None,
         };
         assert_eq!(
@@ -1027,7 +947,6 @@ mod tests {
             h: 100,
             orient: 0,
             excluded: false,
-            flip180: None,
             rotated: Some(RotatedInfo {
                 cx: 500.0,
                 cy: 500.0,

@@ -44,16 +44,9 @@ fn run_cli_bench(dir: &str) {
 
         let t1 = Instant::now();
         let (prev, _) = cropper::resize_to_limit(&orig, 1600);
-        let (mut rects, th) = if let Some(obb_rects) = obb::detect_obb_rects(&prev, 5, 0.25, 80.0) {
-            (obb_rects, 0)
-        } else {
-            let gray = cropper::rgb_to_gray(&prev);
-            let th = cropper::estimate_best_threshold(&gray, "light");
-            let (blurred, mask, used_th) =
-                cropper::process_preview(&gray, 3, th, "light", "fixed", 0, Some(&prev));
-            let (rects, _) =
-                cropper::detect_rects(&mask, 0.25, 80.0, 5, Some(&blurred), "light", used_th);
-            (rects, th)
+        let Some(mut rects) = obb::detect_obb_rects(&prev, 5, 0.25, 80.0) else {
+            eprintln!("#{}: OBB 模型不可用，跳过检测", idx + 1);
+            continue;
         };
         let t_det = t1.elapsed().as_secs_f64() * 1000.0;
 
@@ -72,10 +65,9 @@ fn run_cli_bench(dir: &str) {
         total_ms += t_det + t_ori;
         let oris: Vec<i32> = rects.iter().map(|r| r.orient).collect();
         println!(
-            "#{}: rects={:2} th={:3} decode={:.1}ms det={:.1}ms ori={:.1}ms oris={:?}",
+            "#{}: rects={:2} decode={:.1}ms det={:.1}ms ori={:.1}ms oris={:?}",
             idx + 1,
             rects.len(),
-            th,
             t_dec,
             t_det,
             t_ori,

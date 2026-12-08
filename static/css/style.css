@@ -455,34 +455,14 @@ img {
     flex-shrink: 0;
 }
 
-/* 下划线标签页（零边框盒子、切换零抖动） */
-.card-view-tabs {
-    display: flex;
-    gap: 16px;
-    align-items: center;
-}
-
-.card-tab-btn {
-    height: 28px;
-    padding: 0 2px;
-    font-size: 12px;
+.stream-engine-tag {
+    font-size: 11px;
     font-weight: 500;
-    background: transparent;
-    border: none;
-    border-bottom: 2px solid transparent;
-    color: var(--text-secondary);
-    cursor: pointer;
-    transition: color 0.12s ease, border-color 0.12s ease;
-}
-
-.card-tab-btn:hover {
-    color: var(--text-primary);
-}
-
-.card-tab-btn.active {
     color: var(--accent);
-    border-bottom-color: var(--accent);
-    font-weight: 600;
+    background-color: var(--accent-tint);
+    border: 1px solid var(--accent-tint-border);
+    padding: 2px 8px;
+    border-radius: 4px;
 }
 
 /* 画布工作区：纯粹护眼中性底 */

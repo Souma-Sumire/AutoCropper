@@ -28,7 +28,7 @@ fn init_obb_engine() -> Option<ObbEngine> {
 pub fn engine_status() -> String {
     match OBB_ENGINE.get_or_init(init_obb_engine) {
         Some(eng) => format!("photo_obb.onnx ({})", eng.provider),
-        None => "unavailable (fallback to detect_rects)".to_string(),
+        None => "unavailable".to_string(),
     }
 }
 
@@ -234,7 +234,6 @@ fn decode_obb_predictions(
             h: (max_y - min_y).max(1),
             orient: 0,
             excluded: false,
-            flip180: None,
             rotated: Some(RotatedInfo {
                 cx: cx_prev,
                 cy: cy_prev,

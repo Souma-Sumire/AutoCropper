@@ -154,7 +154,6 @@ function updateOpenExportDirBtn() {
     if (!openLastExportDirBtn) return;
     if (lastExportDirectory && typeof lastExportDirectory === 'string' && lastExportDirectory.trim().length > 0) {
         openLastExportDirBtn.style.display = 'block';
-        openLastExportDirBtn.title = `在文件资源管理器中打开: ${lastExportDirectory}`;
     } else {
         openLastExportDirBtn.style.display = 'none';
     }
@@ -361,18 +360,13 @@ async function restoreWorkspaceState() {
                 detected: true,
                 selectedCropIndex: (f.selectedCropIndex !== undefined) ? f.selectedCropIndex : 0,
                 selectedCropIndices: new Set(f.selectedCropIndices || [0]),
-                params: f.params || {
-                    blur_kernel: 3,
-                    threshold: 180,
-                    threshold_mode: 'obb',
-                    morph_size: 0,
-                    bg_type: 'light',
-                    min_area_pct: 0.25,
-                    max_area_pct: 80.0,
-                    padding: 5,
-                    auto_rotate: true
+                params: {
+                    min_area_pct: (f.params && typeof f.params.min_area_pct === 'number') ? f.params.min_area_pct : 0.25,
+                    max_area_pct: (f.params && typeof f.params.max_area_pct === 'number') ? f.params.max_area_pct : 80.0,
+                    padding: (f.params && typeof f.params.padding === 'number') ? f.params.padding : 5,
+                    auto_rotate: (f.params && f.params.auto_rotate !== undefined) ? !!f.params.auto_rotate : true
                 },
-                debugMode: f.debugMode || 'original',
+                debugMode: 'original',
                 _cachedImg: null,
                 _edgeCanvas: null,
                 _edgeCtx: null
@@ -385,7 +379,7 @@ async function restoreWorkspaceState() {
 
         renderFileList();
         updateBatchSummary();
-        updateExportDestHint();
+        updateExportPathUi();
 
         if (currentFileId) {
             selectFile(currentFileId, true);
@@ -543,7 +537,7 @@ function setImportUi(active, current = 0, total = 0, name = '', detail = '') {
         if (loadingPercentText) loadingPercentText.innerText = `${pct}%`;
         if (loadingFilename) loadingFilename.innerText = name || '准备导入...';
         if (loadingCountText) loadingCountText.innerText = `[${Math.min(total, Math.ceil(current))} / ${total}]`;
-        if (loadingDetail) loadingDetail.innerText = detail || '正在自适应测算阈值并分割子图...';
+        if (loadingDetail) loadingDetail.innerText = detail || '正在运行 OBB 旋转框检测与朝向识别...';
 
         uploadBtn.disabled = true;
         uploadBtn.textContent = total ? `导入中 ${Math.min(total, Math.ceil(current))}/${total}` : '导入中…';
@@ -652,9 +646,6 @@ uploadBtn.addEventListener('click', async () => {
                 if (!sessionId && data.session_id) sessionId = data.session_id;
                 const firstId = data.files[0].file_id;
                 for (const item of data.files) {
-                    const autoThresh = (typeof item.suggested_threshold === 'number' && item.suggested_threshold > 0)
-                        ? item.suggested_threshold
-                        : 180;
                     filesMap[item.file_id] = {
                         name: item.filename,
                         source_path: item.source_path || '',
@@ -669,11 +660,6 @@ uploadBtn.addEventListener('click', async () => {
                         selectedCropIndex: 0,
                         selectedCropIndices: new Set([0]),
                         params: {
-                            blur_kernel: 3,
-                            threshold: autoThresh,
-                            threshold_mode: 'obb',
-                            morph_size: 0,
-                            bg_type: 'light',
                             min_area_pct: 0.25,
                             max_area_pct: 80.0,
                             padding: 5,
@@ -687,9 +673,9 @@ uploadBtn.addEventListener('click', async () => {
                 }
                 renderFileList();
                 updateBatchSummary();
-                updateExportDestHint();
+                updateExportPathUi();
                 if (!currentFileId && firstId) {
-                    loadFile(firstId);
+                    selectFile(firstId);
                 }
                 (async () => {
                     for (const item of data.files) {
@@ -865,9 +851,6 @@ async function handleFiles(files) {
                 }
 
                 const fileId = data.file_id;
-                const autoThresh = (typeof data.suggested_threshold === 'number' && data.suggested_threshold > 0)
-                    ? data.suggested_threshold
-                    : 180;
 
                 filesMap[fileId] = {
                     name: data.filename,
@@ -883,11 +866,6 @@ async function handleFiles(files) {
                     selectedCropIndex: 0,
                     selectedCropIndices: new Set([0]),
                     params: {
-                        blur_kernel: 3,
-                        threshold: autoThresh,
-                        threshold_mode: 'obb',
-                        morph_size: 0,
-                        bg_type: 'light',
                         min_area_pct: 0.25,
                         max_area_pct: 80.0,
                         padding: 5,
@@ -899,14 +877,14 @@ async function handleFiles(files) {
                     _edgeCtx: null
                 };
 
-                setImportUi(true, i + 0.6, fileList.length, file.name, `已匹配最佳阈值(${autoThresh})，正在自动检测裁剪框...`);
+                setImportUi(true, i + 0.6, fileList.length, file.name, `正在运行 OBB 模型检测旋转框...`);
                 renderFileList();
                 updateBatchSummary();
                 await silentRequestPreview(fileId);
 
                 const validCrops = (filesMap[fileId].rects || []).filter(r => !r.excluded).length;
                 setImportUi(true, i + 1, fileList.length, file.name, `已检出 ${validCrops} 张照片 [${i + 1}/${fileList.length}]`);
-                log(`[${file.name}] 自动阈值: ${autoThresh}, 检出照片: ${validCrops} 张`);
+                log(`[${file.name}] OBB 检出照片: ${validCrops} 张`);
 
                 // 首张图片就绪后直接在底层激活显示
                 if (!currentFileId && i === 0) {
@@ -919,7 +897,7 @@ async function handleFiles(files) {
 
         log(`批量文件上传处理完成。`);
         renderFileList();
-        updateExportDestHint();
+        updateExportPathUi();
         const sortedIds = getSortedFileIds();
         if (sortedIds.length > 0 && (!currentFileId || !filesMap[currentFileId])) {
             selectFile(sortedIds[0]);
@@ -967,17 +945,6 @@ function renderStreamContainer() {
         let pageEl = document.getElementById(`page-${fileId}`);
         const item = filesMap[fileId];
         const validCount = (item.rects || []).filter(r => !r.excluded).length;
-        const itemMode = item.debugMode || 'original';
-
-        const modeVal = item.params.threshold_mode || 'obb';
-        const isObbMode = (modeVal === 'obb');
-        const isFixedMode = (modeVal === 'fixed');
-        const legacyPanelStyle = isObbMode ? 'display: none;' : 'display: flex; flex-direction: column; gap: 10px;';
-        const threshDisabledAttr = isFixedMode ? '' : 'disabled';
-        const threshDisabledStyle = isFixedMode ? '' : 'style="opacity: 0.4; cursor: not-allowed;"';
-        let threshBadgeText = item.params.threshold;
-        if (modeVal === 'otsu') threshBadgeText = `${item.params.threshold} (自动)`;
-        else if (modeVal === 'adaptive') threshBadgeText = '自适应';
 
         if (!pageEl) {
             pageEl = document.createElement('div');
@@ -993,11 +960,7 @@ function renderStreamContainer() {
                             <span class="stream-page-dim">(${item.width}×${item.height})</span>
                         </div>
                         <div class="stream-page-actions">
-                            <div class="card-view-tabs" id="tabs-${fileId}">
-                                <button class="card-tab-btn ${itemMode === 'original' ? 'active' : ''}" data-mode="original" data-file-id="${fileId}">原图</button>
-                                <button class="card-tab-btn ${itemMode === 'threshold' ? 'active' : ''}" data-mode="threshold" data-file-id="${fileId}">二值化</button>
-                                <button class="card-tab-btn ${itemMode === 'blurred' ? 'active' : ''}" data-mode="blurred" data-file-id="${fileId}">滤波</button>
-                            </div>
+                            <span class="stream-engine-tag">OBB 智能识别</span>
                         </div>
                     </div>
                     <div class="stream-canvas-box">
@@ -1011,45 +974,6 @@ function renderStreamContainer() {
                 </div>
 
                 <div class="stream-page-right">
-                    <div class="ctrl-group">
-                        <div class="ctrl-label-row"><span>识别引擎</span></div>
-                        <select id="threshMode-${fileId}" class="select-input">
-                            <option value="obb" ${modeVal === 'obb' ? 'selected' : ''}>智能旋转框 (OBB)</option>
-                            <option value="fixed" ${modeVal === 'fixed' ? 'selected' : ''}>传统固定阈值 (手动微调)</option>
-                            <option value="otsu" ${modeVal === 'otsu' ? 'selected' : ''}>传统 Otsu 自动双峰</option>
-                            <option value="adaptive" ${modeVal === 'adaptive' ? 'selected' : ''}>传统自适应局部高斯</option>
-                        </select>
-                    </div>
-                    <div id="legacyThreshPanel-${fileId}" style="${legacyPanelStyle}">
-                        <div class="ctrl-group">
-                            <div class="ctrl-label-row"><span>高斯滤波降噪</span></div>
-                            <select id="blurKernel-${fileId}" class="select-input">
-                                <option value="1" ${item.params.blur_kernel == 1 ? 'selected' : ''}>1 (无模糊)</option>
-                                <option value="3" ${item.params.blur_kernel == 3 ? 'selected' : ''}>3 (推荐)</option>
-                                <option value="5" ${item.params.blur_kernel == 5 ? 'selected' : ''}>5</option>
-                                <option value="7" ${item.params.blur_kernel == 7 ? 'selected' : ''}>7</option>
-                                <option value="9" ${item.params.blur_kernel == 9 ? 'selected' : ''}>9</option>
-                                <option value="15" ${item.params.blur_kernel == 15 ? 'selected' : ''}>15</option>
-                            </select>
-                        </div>
-                        <div class="ctrl-group">
-                            <div class="ctrl-label-row">
-                                <span>二值化阈值</span>
-                            </div>
-                            <div class="ctrl-input-row">
-                                <input type="range" id="threshold-${fileId}" min="0" max="255" value="${item.params.threshold}" class="range-input" ${threshDisabledAttr} ${threshDisabledStyle}>
-                                <input type="number" id="thresholdNum-${fileId}" min="0" max="255" value="${item.params.threshold}" class="num-input" ${threshDisabledAttr} ${threshDisabledStyle}>
-                                <button id="estimateThreshBtn-${fileId}" class="btn-mini" ${threshDisabledAttr} ${threshDisabledStyle}>估算</button>
-                            </div>
-                        </div>
-                        <div class="ctrl-group">
-                            <div class="ctrl-label-row"><span>形态学平滑 (px)</span></div>
-                            <div class="ctrl-input-row">
-                                <input type="range" id="morphSizeRange-${fileId}" min="0" max="15" value="${item.params.morph_size || 0}" class="range-input">
-                                <input type="number" id="morphSizeNum-${fileId}" min="0" max="15" value="${item.params.morph_size || 0}" class="num-input">
-                            </div>
-                        </div>
-                    </div>
                     <div class="ctrl-group">
                         <label class="checkbox-row">
                             <input type="checkbox" id="autoRotate-${fileId}" ${item.params.auto_rotate ? 'checked' : ''}>
@@ -1095,20 +1019,10 @@ function renderStreamContainer() {
                             <div class="sc-cell"><kbd>Ctrl+拖</kbd><span>新建框</span></div>
                             <div class="sc-cell"><kbd>Alt+拖</kbd><span>排除区</span></div>
                             <div class="sc-cell"><kbd>Shift+点</kbd><span>多选</span></div>
-                            <div class="sc-cell"><kbd>1 / 2 / 3</kbd><span>切换视图</span></div>
                         </div>
                     </div>
                 </div>
             `;
-
-            pageEl.querySelectorAll('.card-tab-btn').forEach(btn => {
-                btn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const mode = btn.getAttribute('data-mode');
-                    selectFile(fileId, false);
-                    setFileDebugMode(fileId, mode);
-                });
-            });
 
             pageEl.addEventListener('click', () => {
                 if (currentFileId !== fileId) {
@@ -1126,10 +1040,6 @@ function renderStreamContainer() {
         } else {
             const numEl = pageEl.querySelector('.stream-page-num');
             if (numEl) numEl.innerText = `[#${index + 1}]`;
-            pageEl.querySelectorAll('.card-tab-btn').forEach(btn => {
-                if (btn.getAttribute('data-mode') === itemMode) btn.classList.add('active');
-                else btn.classList.remove('active');
-            });
             if (fileId === currentFileId) {
                 pageEl.classList.add('active');
             } else {
@@ -1153,25 +1063,13 @@ function bindCardEvents(fileId) {
     const fileData = filesMap[fileId];
     if (!fileData) return;
 
-    const threshRange = document.getElementById(`threshold-${fileId}`);
-    const threshNum = document.getElementById(`thresholdNum-${fileId}`);
-    const threshLabel = document.getElementById(`threshValLabel-${fileId}`);
-    const threshMode = document.getElementById(`threshMode-${fileId}`);
-    const estimateBtn = document.getElementById(`estimateThreshBtn-${fileId}`);
-    const morphRange = document.getElementById(`morphSizeRange-${fileId}`);
-    const morphNum = document.getElementById(`morphSizeNum-${fileId}`);
-    const morphLabel = document.getElementById(`morphValLabel-${fileId}`);
     const autoRot = document.getElementById(`autoRotate-${fileId}`);
-    const blur = document.getElementById(`blurKernel-${fileId}`);
     const minRange = document.getElementById(`minAreaRange-${fileId}`);
     const minInput = document.getElementById(`minArea-${fileId}`);
-    const minLabel = document.getElementById(`minAreaValLabel-${fileId}`);
     const maxRange = document.getElementById(`maxAreaRange-${fileId}`);
     const maxInput = document.getElementById(`maxArea-${fileId}`);
-    const maxLabel = document.getElementById(`maxAreaValLabel-${fileId}`);
     const padRange = document.getElementById(`padding-${fileId}`);
     const padNum = document.getElementById(`paddingNum-${fileId}`);
-    const padLabel = document.getElementById(`paddingValLabel-${fileId}`);
 
     let localDebounce = null;
     const triggerUpdate = (isSlider = false) => {
@@ -1180,129 +1078,6 @@ function bindCardEvents(fileId) {
             requestPreview(fileId, false);
         }, isSlider ? 100 : 20);
     };
-
-    if (threshRange && threshNum) {
-        threshRange.addEventListener('input', (e) => {
-            const v = parseInt(e.target.value) || 0;
-            threshNum.value = v;
-            if (threshLabel) threshLabel.innerText = v;
-            fileData.params.threshold = v;
-            triggerUpdate(true);
-        });
-        threshNum.addEventListener('change', (e) => {
-            const v = Math.max(0, Math.min(255, parseInt(e.target.value) || 0));
-            threshRange.value = v;
-            threshNum.value = v;
-            if (threshLabel) threshLabel.innerText = v;
-            fileData.params.threshold = v;
-            requestPreview(fileId, false);
-        });
-    }
-
-    if (estimateBtn) {
-        estimateBtn.addEventListener('click', async () => {
-            try {
-                estimateBtn.disabled = true;
-                estimateBtn.innerText = '…';
-                const res = await fetch('/api/estimate_threshold', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        session_id: sessionId,
-                        file_id: fileId,
-                        bg_type: fileData.params.bg_type
-                    })
-                });
-                const data = await res.json();
-                if (data.threshold !== undefined) {
-                    fileData.params.threshold = data.threshold;
-                    if (threshRange) threshRange.value = data.threshold;
-                    if (threshNum) threshNum.value = data.threshold;
-                    if (threshLabel) threshLabel.innerText = data.threshold;
-                    log(`[${fileData.name}] 大津法估算阈值: ${data.threshold}`);
-                    requestPreview(fileId, false);
-                }
-            } catch (err) {
-                log(`估算阈值失败: ${err}`);
-            } finally {
-                estimateBtn.disabled = false;
-                estimateBtn.innerText = '估算';
-            }
-        });
-    }
-
-    const legacyPanel = document.getElementById(`legacyThreshPanel-${fileId}`);
-    const updateThreshModeUi = (mode) => {
-        const isObb = (mode === 'obb');
-        const isFixed = (mode === 'fixed');
-        if (legacyPanel) {
-            legacyPanel.style.display = isObb ? 'none' : 'flex';
-            if (!isObb) {
-                legacyPanel.style.flexDirection = 'column';
-                legacyPanel.style.gap = '10px';
-            }
-        }
-        if (threshRange) {
-            threshRange.disabled = !isFixed;
-            threshRange.style.opacity = isFixed ? '1' : '0.4';
-            threshRange.style.cursor = isFixed ? 'pointer' : 'not-allowed';
-        }
-        if (threshNum) {
-            threshNum.disabled = !isFixed;
-            threshNum.style.opacity = isFixed ? '1' : '0.4';
-            threshNum.style.cursor = isFixed ? 'text' : 'not-allowed';
-        }
-        if (estimateBtn) {
-            estimateBtn.disabled = !isFixed;
-            estimateBtn.style.opacity = isFixed ? '1' : '0.4';
-            estimateBtn.style.pointerEvents = isFixed ? 'auto' : 'none';
-        }
-        if (threshLabel) {
-            if (mode === 'otsu') {
-                threshLabel.innerText = `${fileData.params.threshold} (自动)`;
-            } else if (mode === 'adaptive') {
-                threshLabel.innerText = '自适应';
-            } else {
-                threshLabel.innerText = fileData.params.threshold;
-            }
-        }
-    };
-    updateThreshModeUi(fileData.params.threshold_mode || 'obb');
-
-    if (threshMode) {
-        threshMode.addEventListener('change', (e) => {
-            const m = e.target.value;
-            fileData.params.threshold_mode = m;
-            updateThreshModeUi(m);
-            log(`[${fileData.name}] 切换识别引擎: ${e.target.options[e.target.selectedIndex].text}`);
-            requestPreview(fileId, false);
-        });
-    }
-
-    if (blur) {
-        blur.addEventListener('change', (e) => {
-            fileData.params.blur_kernel = parseInt(e.target.value) || 3;
-            requestPreview(fileId, false);
-        });
-    }
-
-    if (morphRange && morphNum) {
-        morphRange.addEventListener('input', (e) => {
-            const v = parseInt(e.target.value) || 0;
-            morphNum.value = v;
-            if (morphLabel) morphLabel.innerText = v + ' px';
-            fileData.params.morph_size = v;
-            triggerUpdate(true);
-        });
-        morphNum.addEventListener('change', (e) => {
-            const v = Math.max(0, Math.min(15, parseInt(e.target.value) || 0));
-            morphRange.value = v;
-            morphNum.value = v;
-            if (morphLabel) morphLabel.innerText = v + ' px';
-            fileData.params.morph_size = v;
-            requestPreview(fileId, false);
-        });
-    }
 
     if (autoRot) {
         autoRot.addEventListener('change', (e) => {
@@ -1476,63 +1251,12 @@ function bindCardEvents(fileId) {
 
 function syncCardControls(fileId, params) {
     if (!params) return;
-    const blur = document.getElementById(`blurKernel-${fileId}`);
-    if (blur) blur.value = params.blur_kernel;
-    const threshMode = document.getElementById(`threshMode-${fileId}`);
-    const modeVal = params.threshold_mode || 'obb';
-    if (threshMode) threshMode.value = modeVal;
-    const isObb = (modeVal === 'obb');
-    const isFixed = (modeVal === 'fixed');
-    const legacyPanel = document.getElementById(`legacyThreshPanel-${fileId}`);
-    if (legacyPanel) {
-        legacyPanel.style.display = isObb ? 'none' : 'flex';
-        if (!isObb) {
-            legacyPanel.style.flexDirection = 'column';
-            legacyPanel.style.gap = '10px';
-        }
-    }
-    const threshRange = document.getElementById(`threshold-${fileId}`);
-    if (threshRange) {
-        threshRange.value = params.threshold;
-        threshRange.disabled = !isFixed;
-        threshRange.style.opacity = isFixed ? '1' : '0.4';
-        threshRange.style.cursor = isFixed ? 'pointer' : 'not-allowed';
-    }
-    const threshNum = document.getElementById(`thresholdNum-${fileId}`);
-    if (threshNum) {
-        threshNum.value = params.threshold;
-        threshNum.disabled = !isFixed;
-        threshNum.style.opacity = isFixed ? '1' : '0.4';
-    }
-    const estimateBtn = document.getElementById(`estimateThreshBtn-${fileId}`);
-    if (estimateBtn) {
-        estimateBtn.disabled = !isFixed;
-        estimateBtn.style.opacity = isFixed ? '1' : '0.4';
-    }
-    const threshLabel = document.getElementById(`threshValLabel-${fileId}`);
-    if (threshLabel) {
-        if (params.threshold_mode === 'otsu') {
-            threshLabel.innerText = `${params.threshold} (自动)`;
-        } else if (params.threshold_mode === 'adaptive') {
-            threshLabel.innerText = '自适应';
-        } else {
-            threshLabel.innerText = params.threshold;
-        }
-    }
-    const morphRange = document.getElementById(`morphSizeRange-${fileId}`);
-    if (morphRange) morphRange.value = params.morph_size || 0;
-    const morphNum = document.getElementById(`morphSizeNum-${fileId}`);
-    if (morphNum) morphNum.value = params.morph_size || 0;
-    const morphLabel = document.getElementById(`morphValLabel-${fileId}`);
-    if (morphLabel) morphLabel.innerText = (params.morph_size || 0) + ' px';
     const autoRot = document.getElementById(`autoRotate-${fileId}`);
     if (autoRot) autoRot.checked = !!params.auto_rotate;
     const minRange = document.getElementById(`minAreaRange-${fileId}`);
     if (minRange) minRange.value = params.min_area_pct;
     const minInput = document.getElementById(`minArea-${fileId}`);
     if (minInput) minInput.value = params.min_area_pct;
-    const minLabel = document.getElementById(`minAreaValLabel-${fileId}`);
-    if (minLabel) minLabel.innerText = Number(params.min_area_pct).toFixed(2) + '%';
     const maxRange = document.getElementById(`maxAreaRange-${fileId}`);
     if (maxRange) maxRange.value = params.max_area_pct;
     const maxInput = document.getElementById(`maxArea-${fileId}`);
@@ -2971,14 +2695,6 @@ window.addEventListener('keydown', (e) => {
     }
 
     if (!isCtrl) {
-        if (key === '1' || key === '2' || key === '3') {
-            const modeMap = { '1': 'original', '2': 'threshold', '3': 'blurred' };
-            if (currentFileId) {
-                e.preventDefault();
-                setFileDebugMode(currentFileId, modeMap[key]);
-                return;
-            }
-        }
         if (key === '[' || key === 'pageup') {
             e.preventDefault();
             navigateToSiblingFile(-1);

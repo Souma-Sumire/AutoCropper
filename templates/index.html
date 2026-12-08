@@ -44,9 +44,6 @@
                 <!-- 连续级联多图流容器：支持滚轮连续通览所有扫描件 -->
                 <div class="stream-container" id="streamContainer" style="display: none;"></div>
 
-                <!-- 兼容旧单画布隐藏备用 -->
-                <canvas id="mainCanvas" style="display: none;"></canvas>
-
                 <!-- 批量导入与自动检测全局 Loading 指示器 -->
                 <div id="viewportLoading" class="viewport-loading" style="display: none;">
                     <div class="loading-card">
@@ -61,7 +58,7 @@
                             <span id="loadingFilename" class="loading-filename">准备导入...</span>
                             <span id="loadingCountText" class="loading-count">[0 / 0]</span>
                         </div>
-                        <div class="loading-detail" id="loadingDetail">正在计算灰度直方图并自适应定位多图边缘...</div>
+                        <div class="loading-detail" id="loadingDetail">正在运行 OBB 旋转框检测与朝向识别...</div>
                     </div>
                 </div>
             </div>
@@ -75,7 +72,6 @@
 
     <!-- 右下角极简控制台停靠栏与浮窗 -->
     <div class="corner-console-dock">
-        <span class="corner-status-msg" id="statusbarMsg" style="display: none;">控制台就绪</span>
         <button id="consoleToggle" class="corner-console-btn" type="button">控制台日志</button>
     </div>
     <div id="consoleDrawer" class="corner-console-popover" style="display: none;">
@@ -110,7 +106,6 @@
                         <input type="text" id="customPathInput" class="text-input" placeholder="点击右侧“浏览...”选择或输入绝对路径" style="flex: 1;">
                         <button id="browseCustomPathBtn" class="btn-secondary" style="padding: 0 12px; white-space: nowrap; height: 28px; font-size: 12px; flex-shrink: 0;" type="button">浏览...</button>
                     </div>
-                    <input type="hidden" id="exportType" value="local">
                     <div class="export-dest-hint" id="exportDestHint" style="margin-top: 6px;">保存位置: 未指定路径，请点击“浏览...”选择文件夹</div>
                 </div>
 
