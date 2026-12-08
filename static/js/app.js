@@ -58,6 +58,7 @@ let viewY = 0;
 let viewScale = 1;
 let isSpaceDown = false;
 let viewInitializedForFileId = null;
+let viewIsAutoFit = true;
 
 const panelRight = document.getElementById('panelRight');
 const autoRotateCheck = document.getElementById('autoRotateCheck');
@@ -2178,6 +2179,7 @@ function resetCanvasView(img) {
     viewScale = Math.max(0.05, Math.min(sx, sy));
     viewX = (rect.width - img.width * viewScale) / 2;
     viewY = (rect.height - img.height * viewScale) / 2;
+    viewIsAutoFit = true;
 }
 
 function getEdgeSnap(x, y) {
@@ -2440,6 +2442,7 @@ function bindCanvasEvents(canvas) {
         viewX = sx - (sx - viewX) * (nextScale / viewScale);
         viewY = sy - (sy - viewY) * (nextScale / viewScale);
         viewScale = nextScale;
+        viewIsAutoFit = false;
         drawCanvas(currentFileId);
     }, { passive: false });
 
@@ -2449,6 +2452,7 @@ function bindCanvasEvents(canvas) {
 
         if (e.button === 1 || e.button === 2 || (e.button === 0 && isSpaceDown)) {
             e.preventDefault();
+            viewIsAutoFit = false;
             transformState = {
                 mode: 'pan',
                 startClientX: e.clientX,
@@ -2879,7 +2883,7 @@ function drawCanvas(targetFileId) {
         const boxRect = fitMainCanvasSize();
         if (!boxRect) return;
 
-        if (viewInitializedForFileId !== fileId) {
+        if (viewInitializedForFileId !== fileId || viewIsAutoFit) {
             resetCanvasView(img);
             viewInitializedForFileId = fileId;
         }
@@ -3292,12 +3296,21 @@ if (namingTemplateInput) namingTemplateInput.addEventListener('input', savePathP
 if (flatExportCheck) flatExportCheck.addEventListener('change', savePathPreferences);
 
 
-// 窗口尺寸自适应变动时重新触发画布刷新
+// 窗口及画布容器尺寸变动时重新触发画布自适应刷新
 window.addEventListener('resize', () => {
     if (currentFileId && filesMap[currentFileId]) {
         drawCanvas(currentFileId);
     }
 });
+
+if (typeof ResizeObserver !== 'undefined' && canvasBox) {
+    const canvasResizeObserver = new ResizeObserver(() => {
+        if (currentFileId && filesMap[currentFileId]) {
+            drawCanvas(currentFileId);
+        }
+    });
+    canvasResizeObserver.observe(canvasBox);
+}
 
 // 页面加载完成后恢复上次工作状态
 if (document.readyState === 'complete' || document.readyState === 'interactive') {
