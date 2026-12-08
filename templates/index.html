@@ -3,46 +3,68 @@
 <head>
     <meta charset="UTF-8">
     <title>AutoCropper - 智能图像批量裁剪工作台</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=3.0">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.0">
 </head>
 <body>
     <div class="workbench-layout">
-        <!-- 1. 左侧面板：文件输入与导出 -->
+        <!-- 1. 左侧栏：扫描件列表与导出 -->
         <aside class="panel-left">
             <div class="panel-section file-manager-section">
                 <div class="section-header">
                     <span>扫描件</span>
-                    <span class="draft-indicator" id="draftIndicator">草稿已暂存</span>
+                    <span class="draft-indicator" id="draftIndicator" style="display: none;">已暂存</span>
                 </div>
                 <div class="ctrl-group">
                     <input type="file" id="fileInput" accept="image/*" multiple style="display: none;">
-                    <div class="left-action-row">
-                        <button id="uploadBtn" class="btn-tinted" style="flex: 1;">添加本地图片</button>
-                        <button id="clearAllBtn" class="btn-ghost-danger" type="button">清空</button>
-                    </div>
+                    <button id="uploadBtn" class="btn-tinted" style="width: 100%;">添加本地图片</button>
                 </div>
-                <div id="batchSummary" class="summary-badge">0 个文件 · 共 0 张子图</div>
+                <div id="batchSummaryRow" class="summary-action-row" style="display: none;">
+                    <span id="batchSummary" class="summary-badge">0 个文件 · 0 张切片</span>
+                    <button id="clearAllBtn" class="btn-text-danger" type="button">清空</button>
+                </div>
                 <div id="fileListContainer" class="file-list-box"></div>
             </div>
 
             <!-- 导出操作 -->
             <div class="panel-section export-section">
-                <button id="openExportModalBtn" class="btn-primary" disabled>导出切片 (待添加图片)</button>
+                <button id="openExportModalBtn" class="btn-primary" disabled>导出切片</button>
                 <button id="openLastExportDirBtn" class="btn-secondary" style="display: none;" type="button">打开导出文件夹</button>
+                <div class="panel-left-footer">
+                    <button id="consoleToggle" class="console-link-btn" type="button">控制台日志</button>
+                </div>
             </div>
         </aside>
 
-        <!-- 2. 中间面板：视口工作区 -->
+        <!-- 2. 中间工作区：单页聚焦画布与切片条 -->
         <main class="panel-center">
-            <!-- 核心画布显示区 -->
             <div class="canvas-viewport" id="canvasViewport">
                 <div class="upload-dropzone" id="dropZone">
                     <div class="drop-title">拖拽扫描件至此区域</div>
                     <div class="drop-sub">支持批量导入与多图自动识别，或点击左侧“添加本地图片”</div>
                 </div>
 
-                <!-- 连续级联多图流容器：支持滚轮连续通览所有扫描件 -->
-                <div class="stream-container" id="streamContainer" style="display: none;"></div>
+                <!-- 单页聚焦工作区 -->
+                <div class="workspace-view" id="workspaceView" style="display: none;">
+                    <div class="workspace-header">
+                        <div class="workspace-title">
+                            <span id="workspaceFileName" class="workspace-file-name"></span>
+                            <span id="workspaceFileDim" class="workspace-file-dim"></span>
+                        </div>
+                        <div class="workspace-nav" id="workspaceNav" style="display: none;">
+                            <button id="prevFileBtn" class="btn-nav" type="button">上一张</button>
+                            <span id="workspacePageIndex" class="workspace-page-index">1 / 1</span>
+                            <button id="nextFileBtn" class="btn-nav" type="button">下一张</button>
+                        </div>
+                    </div>
+                    <div class="workspace-canvas-box">
+                        <canvas id="mainCanvas" class="stream-canvas"></canvas>
+                    </div>
+                    <div class="workspace-crops-box">
+                        <div class="stream-crop-strip" id="mainCropStrip">
+                            <div class="empty-hint">暂无检出子图</div>
+                        </div>
+                    </div>
+                </div>
 
                 <!-- 批量导入与自动检测全局 Loading 指示器 -->
                 <div id="viewportLoading" class="viewport-loading" style="display: none;">
@@ -63,6 +85,72 @@
                 </div>
             </div>
         </main>
+
+        <!-- 3. 右侧栏：全局唯一属性检查器（无文件时隐藏） -->
+        <aside class="panel-right" id="panelRight" style="display: none;">
+            <div class="section-header">
+                <span>裁剪参数</span>
+            </div>
+
+            <div class="ctrl-group">
+                <label class="checkbox-row">
+                    <input type="checkbox" id="autoRotateCheck" checked>
+                    <span>自动倾斜矫正</span>
+                </label>
+            </div>
+
+            <div class="ctrl-group">
+                <div class="ctrl-label-row"><span>外扩边缘 (px)</span></div>
+                <div class="ctrl-input-row">
+                    <input type="range" id="paddingRange" min="-20" max="20" value="5" class="range-input">
+                    <input type="number" id="paddingNum" min="-20" max="20" value="5" class="num-input">
+                </div>
+            </div>
+
+            <div class="tool-grid">
+                <button id="reDetectBtn" class="btn-tool" type="button">重新检测</button>
+                <button id="syncParamsBtn" class="btn-tool" type="button">同步至全部</button>
+            </div>
+
+            <details class="inspector-details">
+                <summary class="inspector-summary">面积过滤</summary>
+                <div class="inspector-details-body">
+                    <div class="ctrl-group">
+                        <div class="ctrl-label-row"><span>最小面积占比 (%)</span></div>
+                        <div class="ctrl-input-row">
+                            <input type="range" id="minAreaRange" min="0.01" max="20" step="0.05" value="0.25" class="range-input">
+                            <input type="number" id="minAreaInput" min="0.01" max="100" step="0.05" value="0.25" class="num-input">
+                        </div>
+                    </div>
+                    <div class="ctrl-group">
+                        <div class="ctrl-label-row"><span>最大面积占比 (%)</span></div>
+                        <div class="ctrl-input-row">
+                            <input type="range" id="maxAreaRange" min="5" max="100" step="0.5" value="80" class="range-input">
+                            <input type="number" id="maxAreaInput" min="0.1" max="100" step="0.5" value="80" class="num-input">
+                        </div>
+                    </div>
+                </div>
+            </details>
+
+            <details class="inspector-details">
+                <summary class="inspector-summary">快捷键</summary>
+                <div class="inspector-details-body">
+                    <div class="shortcut-grid">
+                        <div class="sc-cell"><kbd>Ctrl+A</kbd><span>全选选框</span></div>
+                        <div class="sc-cell"><kbd>Del</kbd><span>删除选框</span></div>
+                        <div class="sc-cell"><kbd>Ctrl+Z/Y</kbd><span>撤销/重做</span></div>
+                        <div class="sc-cell"><kbd>Ctrl+S</kbd><span>暂存草稿</span></div>
+                        <div class="sc-cell"><kbd>Z / C / X</kbd><span>旋转/翻转</span></div>
+                        <div class="sc-cell"><kbd>V / H</kbd><span>纵/横拆分</span></div>
+                        <div class="sc-cell"><kbd>M</kbd><span>合并选框</span></div>
+                        <div class="sc-cell"><kbd>[ / ]</kbd><span>切换图片</span></div>
+                        <div class="sc-cell"><kbd>Ctrl+拖</kbd><span>新建框</span></div>
+                        <div class="sc-cell"><kbd>Alt+拖</kbd><span>排除区</span></div>
+                        <div class="sc-cell"><kbd>Shift+点</kbd><span>多选</span></div>
+                    </div>
+                </div>
+            </details>
+        </aside>
     </div>
 
     <!-- 全局拖放遮罩层 -->
@@ -70,11 +158,8 @@
         <div class="drag-overlay-box">释放鼠标以导入扫描件</div>
     </div>
 
-    <!-- 右下角极简控制台停靠栏与浮窗 -->
-    <div class="corner-console-dock">
-        <button id="consoleToggle" class="corner-console-btn" type="button">控制台日志</button>
-    </div>
-    <div id="consoleDrawer" class="corner-console-popover" style="display: none;">
+    <!-- 控制台日志浮窗（按需从左侧栏底部打开） -->
+    <div id="consoleDrawer" class="console-popover" style="display: none;">
         <div class="corner-console-header">
             <span class="corner-console-title">控制台日志</span>
             <div class="corner-console-actions">
@@ -88,7 +173,7 @@
     <!-- 状态保存与操作反馈 Toast -->
     <div id="statusToast" class="status-toast" style="display: none;"></div>
 
-    <!-- 导出设置弹窗：点击左侧“导出切片”后弹出，减少首屏信息量 -->
+    <!-- 导出设置弹窗 -->
     <div id="exportModal" class="modal-overlay" style="display: none;">
         <div class="modal-box">
             <div class="modal-header">
@@ -98,24 +183,25 @@
             <div class="modal-body">
                 <div class="ctrl-group">
                     <div class="ctrl-label-row"><span>保存位置</span></div>
-                    <select id="exportPathModeSelect" class="select-input">
-                        <option value="custom" selected>保存到本机文件夹</option>
-                        <option value="zip">打包为 ZIP 压缩包下载</option>
-                    </select>
+                    <div id="exportPathModeGroup" class="segmented-control" role="group">
+                        <button type="button" class="seg-btn active" data-value="custom">保存到本机文件夹</button>
+                        <button type="button" class="seg-btn" data-value="zip">打包为 ZIP 压缩包</button>
+                    </div>
+                    <input type="hidden" id="exportPathModeSelect" value="custom">
                     <div id="customPathRow" style="display: flex; gap: 6px; margin-top: 6px;">
                         <input type="text" id="customPathInput" class="text-input" placeholder="点击右侧“浏览...”选择或输入绝对路径" style="flex: 1;">
-                        <button id="browseCustomPathBtn" class="btn-secondary" style="padding: 0 12px; white-space: nowrap; height: 28px; font-size: 12px; flex-shrink: 0;" type="button">浏览...</button>
+                        <button id="browseCustomPathBtn" class="btn-secondary" style="padding: 0 12px; white-space: nowrap; height: 30px; font-size: 12px; flex-shrink: 0;" type="button">浏览...</button>
                     </div>
-                    <div class="export-dest-hint" id="exportDestHint" style="margin-top: 6px;">保存位置: 未指定路径，请点击“浏览...”选择文件夹</div>
+                    <div class="export-dest-hint" id="exportDestHint" style="margin-top: 4px;">保存位置: 未指定路径，请点击“浏览...”选择文件夹</div>
                 </div>
-
 
                 <div class="ctrl-group">
                     <div class="ctrl-label-row"><span>图片格式</span></div>
-                    <select id="exportFormat" class="select-input">
-                        <option value="jpg" selected>JPG (高质量 / 推荐)</option>
-                        <option value="png">PNG (无损画质 / 体积较大)</option>
-                    </select>
+                    <div id="exportFormatGroup" class="segmented-control" role="group">
+                        <button type="button" class="seg-btn active" data-value="jpg">JPG (高质量)</button>
+                        <button type="button" class="seg-btn" data-value="png">PNG (无损画质)</button>
+                    </div>
+                    <input type="hidden" id="exportFormat" value="jpg">
                 </div>
 
                 <div class="ctrl-group">
@@ -133,7 +219,7 @@
                     </label>
                     <label class="checkbox-row" style="margin-top: 6px;">
                         <input type="checkbox" id="collectObbSample" checked>
-                        <span>导出时自动收集确认框到训练集（越用越准）</span>
+                        <span>导出时自动收集确认框到训练集</span>
                     </label>
                 </div>
             </div>
@@ -147,6 +233,6 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=2.0"></script>
+    <script src="/static/js/app.js?v=4.0"></script>
 </body>
 </html>
