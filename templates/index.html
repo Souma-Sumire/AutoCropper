@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>AutoCropper - 智能图像批量裁剪工作台</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=4.2">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.3">
 </head>
 <body>
     <div class="workbench-layout">
@@ -12,7 +12,7 @@
             <div class="panel-section file-manager-section">
                 <div class="section-header">
                     <span>扫描件</span>
-                    <span class="draft-indicator" id="draftIndicator" style="display: none;">已暂存</span>
+                    <span class="draft-indicator" id="draftIndicator" style="display: none;">已自动保存</span>
                 </div>
                 <div class="ctrl-group">
                     <input type="file" id="fileInput" accept="image/*" multiple style="display: none;">
@@ -124,7 +124,10 @@
                     <button id="undoBtn" class="btn-tool" type="button" disabled>撤销</button>
                     <button id="redoBtn" class="btn-tool" type="button" disabled>重做</button>
                 </div>
-                <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>还原选中框</button>
+                <div class="tool-grid">
+                    <button id="resetSelectedCropBtn" class="btn-tool" type="button" disabled>还原选中框</button>
+                    <button id="autoOrientBtn" class="btn-tool" type="button" disabled>模型自动转正</button>
+                </div>
                 <div class="tool-grid-3">
                     <button id="rotateLeftBtn" class="btn-tool" type="button" disabled>左转 90°</button>
                     <button id="rotateRightBtn" class="btn-tool" type="button" disabled>右转 90°</button>
@@ -138,21 +141,14 @@
                     <span>快捷键</span>
                 </div>
                 <div class="shortcut-grid">
-                    <div class="sc-cell"><kbd>滚轮</kbd><span>缩放画布</span></div>
-                    <div class="sc-cell"><kbd>中键/空格</kbd><span>平移画布</span></div>
+                    <div class="sc-cell"><kbd>中键 / 空格</kbd><span>平移画布</span></div>
                     <div class="sc-cell"><kbd>R</kbd><span>适配视图</span></div>
-                    <div class="sc-cell"><kbd>Shift+R</kbd><span>还原选框</span></div>
-                    <div class="sc-cell"><kbd>Ctrl+A</kbd><span>全选选框</span></div>
-                    <div class="sc-cell"><kbd>Del</kbd><span>删除选框</span></div>
-                    <div class="sc-cell"><kbd>Ctrl+Z/Y</kbd><span>撤销/重做</span></div>
-                    <div class="sc-cell"><kbd>Ctrl+S</kbd><span>暂存草稿</span></div>
-                    <div class="sc-cell"><kbd>Z / C / X</kbd><span>旋转/翻转</span></div>
-                    <div class="sc-cell"><kbd>V / H</kbd><span>纵/横拆分</span></div>
-                    <div class="sc-cell"><kbd>M</kbd><span>合并选框</span></div>
-                    <div class="sc-cell"><kbd>[ / ]</kbd><span>切换图片</span></div>
-                    <div class="sc-cell"><kbd>Ctrl+拖</kbd><span>新建框</span></div>
-                    <div class="sc-cell"><kbd>Alt+拖</kbd><span>排除区</span></div>
-                    <div class="sc-cell"><kbd>Shift+点</kbd><span>多选</span></div>
+                    <div class="sc-cell"><kbd>Shift+R</kbd><span>还原选中框</span></div>
+                    <div class="sc-cell"><kbd>PgUp / PgDn</kbd><span>切换图片</span></div>
+                    <div class="sc-cell"><kbd>M</kbd><span>合并选中框</span></div>
+                    <div class="sc-cell"><kbd>Ctrl+拖动</kbd><span>新建选框</span></div>
+                    <div class="sc-cell"><kbd>Alt+拖动</kbd><span>新建排除区</span></div>
+                    <div class="sc-cell"><kbd>Shift+点击</kbd><span>多选选框</span></div>
                 </div>
             </div>
         </aside>
@@ -238,6 +234,6 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=4.2"></script>
+    <script src="/static/js/app.js?v=4.3"></script>
 </body>
 </html>

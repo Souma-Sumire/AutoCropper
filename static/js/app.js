@@ -70,6 +70,7 @@ const syncParamsBtn = document.getElementById('syncParamsBtn');
 const undoBtn = document.getElementById('undoBtn');
 const redoBtn = document.getElementById('redoBtn');
 const resetSelectedCropBtn = document.getElementById('resetSelectedCropBtn');
+const autoOrientBtn = document.getElementById('autoOrientBtn');
 const rotateLeftBtn = document.getElementById('rotateLeftBtn');
 const rotateRightBtn = document.getElementById('rotateRightBtn');
 const flip180Btn = document.getElementById('flip180Btn');
@@ -344,7 +345,7 @@ function saveWorkspaceState(isManual = false) {
         localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(stateObj));
 
         if (draftIndicator) {
-            draftIndicator.innerText = '已暂存';
+            draftIndicator.innerText = '已自动保存';
             draftIndicator.style.display = 'inline';
             draftIndicator.classList.add('saved');
         }
@@ -354,8 +355,8 @@ function saveWorkspaceState(isManual = false) {
             fileIds.forEach(id => {
                 totalRects += (filesMap[id].rects || []).filter(r => !r.excluded).length;
             });
-            showToast(`草稿已暂存至浏览器 (共 ${fileIds.length} 张原图 · ${totalRects} 个切片，关闭网页不丢失)`);
-            log(`编辑草稿已成功暂存到浏览器缓存 (Ctrl+S)`);
+            showToast(`编辑进度已保存 (共 ${fileIds.length} 张原图 · ${totalRects} 个切片，关闭页面不丢失)`);
+            log(`编辑进度已保存到本地缓存 (Ctrl+S)`);
         }
     } catch (e) {
         log(`保存状态异常: ${e}`);
@@ -1120,6 +1121,9 @@ function bindInspectorEvents() {
     if (resetSelectedCropBtn) {
         resetSelectedCropBtn.addEventListener('click', () => resetSelectedCropsToObb());
     }
+    if (autoOrientBtn) {
+        autoOrientBtn.addEventListener('click', () => autoOrientAllCrops());
+    }
     if (rotateLeftBtn) {
         rotateLeftBtn.addEventListener('click', () => rotateSelectedCrop(-90));
     }
@@ -1309,6 +1313,7 @@ function updateInspectorActionStates() {
     if (undoBtn) undoBtn.disabled = !fileData || !fileData.undoStack || fileData.undoStack.length === 0;
     if (redoBtn) redoBtn.disabled = !fileData || !fileData.redoStack || fileData.redoStack.length === 0;
     if (resetSelectedCropBtn) resetSelectedCropBtn.disabled = !fileData || !canResetSelectedCrops(fileData);
+    if (autoOrientBtn) autoOrientBtn.disabled = !fileData || !(fileData.rects && fileData.rects.length > 0);
     if (rotateLeftBtn) rotateLeftBtn.disabled = selCount === 0;
     if (rotateRightBtn) rotateRightBtn.disabled = selCount === 0;
     if (flip180Btn) flip180Btn.disabled = selCount === 0;
@@ -1908,59 +1913,6 @@ function mergeSelectedCrops() {
     log(`[${fileData.name}] 成功合并 ${selIndices.length} 个框为一个新裁剪框。`);
 }
 
-function splitSelectedCrop(direction) {
-    if (!currentFileId || !filesMap[currentFileId]) return;
-    const fileData = filesMap[currentFileId];
-    const rects = fileData.rects || [];
-
-    const idx = fileData.selectedCropIndex;
-    if (idx < 0 || idx >= rects.length) return;
-
-    pushUndoState(currentFileId);
-
-    const targetRect = rects[idx];
-    const hInfo = getTransformHandles(targetRect);
-
-    let r1, r2;
-    if (direction === 'h') {
-        const halfH = hInfo.h / 2;
-        const dy = halfH / 2;
-        const rad = (hInfo.angle * Math.PI) / 180;
-        const dx = Math.sin(rad) * dy;
-        const dy_rot = -Math.cos(rad) * dy;
-
-        const c1 = { cx: hInfo.cx - dx, cy: hInfo.cy - dy_rot, w: hInfo.w, h: halfH, angle: hInfo.angle };
-        const c2 = { cx: hInfo.cx + dx, cy: hInfo.cy + dy_rot, w: hInfo.w, h: halfH, angle: hInfo.angle };
-
-        r1 = { ...targetRect, rotated: { ...c1, points: computeBoxPoints(c1.cx, c1.cy, c1.w, c1.h, c1.angle) } };
-        r2 = { ...targetRect, rotated: { ...c2, points: computeBoxPoints(c2.cx, c2.cy, c2.w, c2.h, c2.angle) } };
-    } else {
-        const halfW = hInfo.w / 2;
-        const dx = halfW / 2;
-        const rad = (hInfo.angle * Math.PI) / 180;
-        const dx_rot = Math.cos(rad) * dx;
-        const dy_rot = Math.sin(rad) * dx;
-
-        const c1 = { cx: hInfo.cx - dx_rot, cy: hInfo.cy - dy_rot, w: halfW, h: hInfo.h, angle: hInfo.angle };
-        const c2 = { cx: hInfo.cx + dx_rot, cy: hInfo.cy + dy_rot, w: halfW, h: hInfo.h, angle: hInfo.angle };
-
-        r1 = { ...targetRect, rotated: { ...c1, points: computeBoxPoints(c1.cx, c1.cy, c1.w, c1.h, c1.angle) } };
-        r2 = { ...targetRect, rotated: { ...c2, points: computeBoxPoints(c2.cx, c2.cy, c2.w, c2.h, c2.angle) } };
-    }
-
-    updateRectBoundingBox(r1);
-    updateRectBoundingBox(r2);
-
-    rects.splice(idx, 1, r1, r2);
-    fileData.selectedCropIndices.clear();
-    fileData.selectedCropIndex = idx;
-    fileData.selectedCropIndices.add(idx);
-    fileData.selectedCropIndices.add(idx + 1);
-
-    updateFileUiAfterRectsChange();
-    log(`[${fileData.name}] 已将选框 #${idx + 1} ${direction === 'v' ? '垂直左右' : '水平上下'}二等分拆分。`);
-}
-
 function updateRectBoundingBox(rect) {
     if (!rect.rotated || !rect.rotated.points) return;
     const xs = rect.rotated.points.map(p => p[0]);
@@ -1981,10 +1933,9 @@ async function autoOrientAllCrops() {
     const rects = fileData.rects || [];
     if (rects.length === 0) return;
 
-    const cardOrientBtn = document.getElementById(`autoOrientBtn-${currentFileId}`);
-    if (cardOrientBtn) {
-        cardOrientBtn.disabled = true;
-        cardOrientBtn.innerText = '正在智能预判朝向…';
+    if (autoOrientBtn) {
+        autoOrientBtn.disabled = true;
+        autoOrientBtn.innerText = '识别中…';
     }
 
     try {
@@ -2010,16 +1961,21 @@ async function autoOrientAllCrops() {
                 if (fileThumbImg) fileThumbImg.src = data.thumbnail;
                 showToast(`[${fileData.name}] 超过半数切片倒置，已自动翻转大图`, 3500);
             }
-            fileData.rects = data.rects;
+            fileData.rects = data.rects.map((r, idx) => {
+                const prev = rects[idx];
+                return (prev && prev._obbId) ? { ...r, _obbId: prev._obbId } : r;
+            });
             updateFileUiAfterRectsChange();
+            showToast(data.message || '模型自动转正完成（Ctrl+Z 可撤销）');
             log(`[${fileData.name}] ${data.message || '朝向智能预判校正完成。'}`);
         }
     } catch (err) {
         log(`智能朝向预判异常: ${err}`);
+        showToast('模型自动转正失败，请查看控制台');
     } finally {
-        if (cardOrientBtn) {
-            cardOrientBtn.disabled = false;
-            cardOrientBtn.innerText = '自动纠正所有朝向';
+        if (autoOrientBtn) {
+            autoOrientBtn.innerText = '模型自动转正';
+            updateInspectorActionStates();
         }
     }
 }
@@ -2786,11 +2742,11 @@ window.addEventListener('keydown', (e) => {
     }
 
     if (!isCtrl) {
-        if (key === '[' || key === 'pageup') {
+        if (key === 'pageup') {
             e.preventDefault();
             navigateToSiblingFile(-1);
             return;
-        } else if (key === ']' || key === 'pagedown') {
+        } else if (key === 'pagedown') {
             e.preventDefault();
             navigateToSiblingFile(1);
             return;
@@ -2803,47 +2759,9 @@ window.addEventListener('keydown', (e) => {
                 resetCanvasView(filesMap[currentFileId]._cachedImg);
                 drawCanvas(currentFileId);
             }
-        } else if (key === 'z') {
-            e.preventDefault();
-            rotateSelectedCrop(-90);
-        } else if (key === 'c') {
-            e.preventDefault();
-            rotateSelectedCrop(90);
         } else if (key === 'm') {
             e.preventDefault();
             mergeSelectedCrops();
-        } else if (key === 'v') {
-            e.preventDefault();
-            splitSelectedCrop('v');
-        } else if (key === 'h') {
-            e.preventDefault();
-            splitSelectedCrop('h');
-        } else if (key === 'x') {
-            e.preventDefault();
-            if (!currentFileId || !filesMap[currentFileId]) return;
-            const fileData = filesMap[currentFileId];
-            const rects = fileData.rects || [];
-            const selIndices = fileData.selectedCropIndices && fileData.selectedCropIndices.size > 0
-                ? Array.from(fileData.selectedCropIndices)
-                : [fileData.selectedCropIndex];
-
-            pushUndoState(currentFileId);
-            selIndices.forEach(idx => {
-                const curRect = rects[idx];
-                if (curRect) {
-                    if (curRect.excluded) {
-                        curRect.excluded = false;
-                    } else if (e.altKey) {
-                        curRect.excluded = !curRect.excluded;
-                    } else {
-                        const cur = getRectOrient(curRect);
-                        curRect.orient = (cur + 180) % 360;
-                        curRect._userOrientModified = true;
-                        delete curRect.flip180;
-                    }
-                }
-            });
-            updateFileUiAfterRectsChange();
         } else if (e.key === 'Delete' || e.key === 'Backspace') {
             e.preventDefault();
             deleteSelectedCrop();
@@ -2936,7 +2854,7 @@ function drawCanvas(targetFileId) {
                 const multiMark = (selIndices.size > 1 && isSelected) ? ' ✓' : '';
                 const label = `${labelPrefix}#${index + 1}]${multiMark}`;
 
-                let minX, minY;
+                let anchorX, anchorY;
                 if (isAutoRotate && pts) {
                     canvasCtx.beginPath();
                     canvasCtx.moveTo(pts[0][0], pts[0][1]);
@@ -2953,9 +2871,15 @@ function drawCanvas(targetFileId) {
                     }
                     canvasCtx.stroke();
 
-                    // 计算倾斜框在画面上的真实最左侧与最高点（真实左上角）
-                    minX = Math.min(pts[0][0], pts[1][0], pts[2][0], pts[3][0]);
-                    minY = Math.min(pts[0][1], pts[1][1], pts[2][1], pts[3][1]);
+                    // 取距离画面左上方向最近的实际顶点，避免外接框悬空导致标签飘入相邻照片
+                    let tl = pts[0];
+                    for (let i = 1; i < pts.length; i++) {
+                        if (pts[i][0] + pts[i][1] < tl[0] + tl[1]) {
+                            tl = pts[i];
+                        }
+                    }
+                    anchorX = tl[0];
+                    anchorY = tl[1];
                 } else {
                     if (isExcluded) {
                         canvasCtx.fillStyle = 'rgba(220, 38, 38, 0.16)';
@@ -2966,19 +2890,28 @@ function drawCanvas(targetFileId) {
                     }
                     canvasCtx.strokeRect(rect.x, rect.y, rect.w, rect.h);
 
-                    minX = rect.x;
-                    minY = rect.y;
+                    anchorX = rect.x;
+                    anchorY = rect.y;
                 }
 
-                // 统一将识别结果标签固定在选框真实的物理左上角
+                // 将编号标签紧贴绘制在选框内部左上角，避开选中态角手柄且不压到相邻照片
                 canvasCtx.fillStyle = currentStroke;
                 canvasCtx.font = `bold ${fontSize}px "JetBrains Mono", Consolas, monospace`;
                 const textWidth = canvasCtx.measureText(label).width;
 
                 const rectH = fontSize + (paddingOffset * 2);
                 const rectW = textWidth + (paddingOffset * 2);
-                const labelX = Math.max(0, minX);
-                const labelY = (minY - rectH >= 0) ? (minY - rectH) : minY;
+                const innerInset = 8 / s;
+                const boxW = isAutoRotate ? hInfo.w : rect.w;
+                const boxH = isAutoRotate ? hInfo.h : rect.h;
+                let labelX, labelY;
+                if (boxW < rectW + innerInset * 2 || boxH < rectH + innerInset * 2) {
+                    labelX = hInfo.cx - rectW / 2;
+                    labelY = hInfo.cy - rectH / 2;
+                } else {
+                    labelX = anchorX + innerInset;
+                    labelY = anchorY + innerInset;
+                }
 
                 canvasCtx.fillRect(labelX, labelY, rectW, rectH);
                 canvasCtx.fillStyle = '#ffffff';
