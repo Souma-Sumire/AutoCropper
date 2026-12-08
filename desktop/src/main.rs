@@ -10,10 +10,14 @@ use std::time::Instant;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
-use wry::WebViewBuilder;
+use wry::{PageLoadEvent, WebViewBuilder};
+
+enum UserEvent {
+    ShowWindow,
+}
 
 /// CLI 基准测试模式：AutoCropper.exe --bench <图片目录>
 fn run_cli_bench(dir: &str) {
@@ -99,19 +103,34 @@ fn main() {
         let _ = orient::engine_status();
     });
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     let window = WindowBuilder::new()
         .with_title("AutoCropper - 智能图像批量裁剪工作台")
         .with_inner_size(LogicalSize::new(1520.0, 960.0))
         .with_min_inner_size(LogicalSize::new(960.0, 640.0))
         .with_maximized(true)
+        .with_visible(false)
         .build(&event_loop)
         .expect("创建桌面窗口失败");
 
+    let page_proxy = proxy.clone();
     let _webview = WebViewBuilder::new()
         .with_url(&url)
+        .with_background_color((30, 30, 30, 255))
+        .with_on_page_load_handler(move |event, _url| {
+            if matches!(event, PageLoadEvent::Finished) {
+                let _ = page_proxy.send_event(UserEvent::ShowWindow);
+            }
+        })
         .build(&window)
         .expect("初始化 WebView2 失败（请确认系统已安装 Edge WebView2 运行时）");
+
+    // 兜底：若页面加载回调延迟，最多 1.5s 后自动显示窗口
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let _ = proxy.send_event(UserEvent::ShowWindow);
+    });
 
     // 如 exe 所在目录缺少 onnxruntime.dll，静默尝试同步
     if let Ok(exe) = std::env::current_exe() {
@@ -122,14 +141,22 @@ fn main() {
         }
     }
 
+    let mut window_shown = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::UserEvent(UserEvent::ShowWindow) if !window_shown => {
+                window_shown = true;
+                window.set_visible(true);
+                window.set_focus();
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
         }
     });
 }
