@@ -114,18 +114,23 @@
                 </div>
             </div>
 
-            <div class="tool-grid">
-                <button id="restoreObbBtn" class="btn-tool" type="button" disabled>全部恢复识别</button>
-                <button id="reDetectBtn" class="btn-tool" type="button">重新检测</button>
-            </div>
-            <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>当前框恢复自动识别</button>
-            <button id="syncParamsBtn" class="btn-tool btn-tool-full" type="button" disabled>同步参数至全部</button>
+            <button id="syncParamsBtn" class="btn-tool btn-tool-full" type="button" disabled>应用参数到全部图片</button>
 
-            <details class="inspector-section shortcut-details">
-                <summary class="section-header shortcut-summary">
+            <div class="inspector-section">
+                <div class="section-header">
+                    <span>选框识别</span>
+                </div>
+                <div class="tool-grid">
+                    <button id="resetSelectedCropBtn" class="btn-tool" type="button" disabled>还原当前框</button>
+                    <button id="restoreObbBtn" class="btn-tool" type="button" disabled>还原整图选框</button>
+                </div>
+                <button id="reDetectBtn" class="btn-tool btn-tool-full" type="button">重新自动检测</button>
+            </div>
+
+            <div class="inspector-section">
+                <div class="section-header">
                     <span>快捷键</span>
-                    <span class="shortcut-chevron"></span>
-                </summary>
+                </div>
                 <div class="shortcut-grid">
                     <div class="sc-cell"><kbd>WSAD / 方向键</kbd><span>微调位置 (Shift 加速)</span></div>
                     <div class="sc-cell"><kbd>Q / E</kbd><span>微调旋转 (Shift 加速)</span></div>
@@ -141,10 +146,10 @@
                     <div class="sc-cell"><kbd>Shift / Alt 变换</kbd><span>锁定轴 / 中心缩放</span></div>
                     <div class="sc-cell"><kbd>Tab / Shift+Tab</kbd><span>切换选中框</span></div>
                     <div class="sc-cell"><kbd>M</kbd><span>合并选中框</span></div>
-                    <div class="sc-cell"><kbd>Shift+R</kbd><span>恢复自动识别</span></div>
+                    <div class="sc-cell"><kbd>Shift+R</kbd><span>还原当前框</span></div>
                     <div class="sc-cell"><kbd>PgUp/Dn / [ ]</kbd><span>切换图片</span></div>
                 </div>
-            </details>
+            </div>
         </aside>
     </div>
 

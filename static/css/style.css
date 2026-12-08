@@ -981,41 +981,6 @@ img {
     border-top: 1px solid var(--border-color);
 }
 
-.shortcut-details {
-    gap: 0;
-}
-
-.shortcut-summary {
-    list-style: none;
-    cursor: pointer;
-    padding-bottom: 8px;
-    border-bottom: none;
-    user-select: none;
-}
-
-.shortcut-summary::-webkit-details-marker {
-    display: none;
-}
-
-.shortcut-details[open] .shortcut-summary {
-    border-bottom: 1px solid var(--border-color);
-    margin-bottom: 8px;
-}
-
-.shortcut-chevron {
-    width: 6px;
-    height: 6px;
-    border-right: 1.5px solid var(--text-muted);
-    border-bottom: 1.5px solid var(--text-muted);
-    transform: rotate(-45deg);
-    transition: transform 0.15s ease;
-    margin-right: 2px;
-}
-
-.shortcut-details[open] .shortcut-chevron {
-    transform: rotate(45deg);
-}
-
 .shortcut-grid {
     display: flex;
     flex-direction: column;
