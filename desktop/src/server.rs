@@ -563,8 +563,6 @@ fn handle_request(mut req: Request, state: SharedState) {
             let sid = data.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
             let fid = data.get("file_id").and_then(|v| v.as_str()).unwrap_or("");
             let padding = data.get("padding").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
-            let allow_auto_invert = data.get("allow_auto_invert").and_then(|v| v.as_bool()).unwrap_or(true);
-            let auto_rotate = data.get("auto_rotate").and_then(|v| v.as_bool()).unwrap_or(true);
 
             let preview_opt = state
                 .read()
@@ -576,7 +574,7 @@ fn handle_request(mut req: Request, state: SharedState) {
             };
 
             let t0 = Instant::now();
-            let Some(mut rects) = obb::detect_obb_rects(&preview_img, padding) else {
+            let Some(rects) = obb::detect_obb_rects(&preview_img, padding) else {
                 respond_json(
                     req,
                     500,
@@ -585,46 +583,18 @@ fn handle_request(mut req: Request, state: SharedState) {
                 return;
             };
 
-            if auto_rotate && !rects.is_empty() {
-                predict_rects_with_cache(&state, sid, fid, &preview_img, &mut rects, true, "light", true);
-            }
-
-            let valid_count = rects.iter().filter(|r| !r.excluded).count();
-            let inverted_count = rects
-                .iter()
-                .filter(|r| !r.excluded && r.orient.rem_euclid(360) == 180)
-                .count();
-            let mut image_rotated = false;
-            let mut new_thumb = None;
-            if allow_auto_invert && valid_count > 0 && inverted_count * 2 > valid_count {
-                if let Some((nw, nh, url)) = invert_in_memory(&state, sid, fid) {
-                    image_rotated = true;
-                    new_thumb = Some(url);
-                    rects = rotate_rects_180(&rects, nw, nh);
-                }
-            }
-
             let elapsed_ms = t0.elapsed().as_millis();
-            let invert_notice = if image_rotated {
-                format!(" 检测到超过半数切片倒置（{}/{}），已将大图旋转180°正向放置。", inverted_count, valid_count)
-            } else {
-                String::new()
-            };
             let log_msg = format!(
-                "OBB 检出照片 {} 张，耗时 {}ms。{}",
+                "OBB 检出照片 {} 张，耗时 {}ms。",
                 rects.len(),
-                elapsed_ms,
-                invert_notice
+                elapsed_ms
             );
 
-            let mut resp = json!({
+            let resp = json!({
                 "rects": rects,
                 "log": log_msg,
-                "image_rotated": image_rotated
+                "image_rotated": false
             });
-            if let Some(t) = new_thumb {
-                resp["thumbnail"] = json!(t);
-            }
             respond_json(req, 200, resp);
         }
         (Method::Post, "/api/auto_orient") => {
@@ -777,13 +747,44 @@ fn handle_request(mut req: Request, state: SharedState) {
                 return;
             }
 
-            // 全多核并发裁剪 + 编码
-            let encoded: Vec<(String, String, String, Vec<u8>)> = tasks
+            // 1. 全多核并发按 OBB 选框裁剪（不应用手动朝向，交由模型统一转正）
+            let extracted: Vec<(String, String, String, RgbImage)> = tasks
                 .into_par_iter()
-                .filter_map(|t| {
+                .filter_map(|mut t| {
+                    t.rect.orient = 0;
                     let crop = extract_crop(&t.orig, &t.rect, t.sx, t.sy, t.auto_rotate, &t.bg_type)?;
-                    let bytes = encode_image_bytes(&crop, &export_format, quality)?;
-                    Some((t.folder, t.name, t.source_dir, bytes))
+                    Some((t.folder, t.name, t.source_dir, crop))
+                })
+                .collect();
+
+            if extracted.is_empty() {
+                respond_json(req, 400, json!({"error": "没有提取到任何裁剪后的图片，请调整裁剪参数。"}));
+                return;
+            }
+
+            // 2. 导出时批量运行 orientation_v2.onnx 朝向模型自动转正（天在上、地在下）
+            let mut metas = Vec::with_capacity(extracted.len());
+            let mut crops = Vec::with_capacity(extracted.len());
+            for (folder, name, source_dir, crop) in extracted {
+                metas.push((folder, name, source_dir));
+                crops.push(crop);
+            }
+            let degs = orient::predict_orientations_batch(&crops);
+
+            // 3. 并发旋转转正 + 编码输出
+            let encoded: Vec<(String, String, String, Vec<u8>)> = metas
+                .into_par_iter()
+                .zip(crops.into_par_iter())
+                .zip(degs.into_par_iter())
+                .filter_map(|(((folder, name, source_dir), crop), deg)| {
+                    let upright = match deg.rem_euclid(360) {
+                        90 => image::imageops::rotate90(&crop),
+                        180 => image::imageops::rotate180(&crop),
+                        270 => image::imageops::rotate270(&crop),
+                        _ => crop,
+                    };
+                    let bytes = encode_image_bytes(&upright, &export_format, quality)?;
+                    Some((folder, name, source_dir, bytes))
                 })
                 .collect();
 

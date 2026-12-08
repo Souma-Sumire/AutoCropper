@@ -911,12 +911,6 @@ img {
     gap: 8px;
 }
 
-.tool-grid-3 {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 6px;
-}
-
 .btn-tool {
     height: 30px;
     background-color: var(--bg-input);

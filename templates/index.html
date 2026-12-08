@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>AutoCropper - 智能图像批量裁剪工作台</title>
-    <link rel="stylesheet" href="/static/css/style.css?v=4.3">
+    <link rel="stylesheet" href="/static/css/style.css?v=4.4">
 </head>
 <body>
     <div class="workbench-layout">
@@ -83,7 +83,7 @@
                             <span id="loadingFilename" class="loading-filename">准备导入...</span>
                             <span id="loadingCountText" class="loading-count">[0 / 0]</span>
                         </div>
-                        <div class="loading-detail" id="loadingDetail">正在运行 OBB 旋转框检测与朝向识别...</div>
+                        <div class="loading-detail" id="loadingDetail">正在运行 OBB 旋转框检测...</div>
                     </div>
                 </div>
             </div>
@@ -124,15 +124,7 @@
                     <button id="undoBtn" class="btn-tool" type="button" disabled>撤销</button>
                     <button id="redoBtn" class="btn-tool" type="button" disabled>重做</button>
                 </div>
-                <div class="tool-grid">
-                    <button id="resetSelectedCropBtn" class="btn-tool" type="button" disabled>还原选中框</button>
-                    <button id="autoOrientBtn" class="btn-tool" type="button" disabled>模型自动转正</button>
-                </div>
-                <div class="tool-grid-3">
-                    <button id="rotateLeftBtn" class="btn-tool" type="button" disabled>左转 90°</button>
-                    <button id="rotateRightBtn" class="btn-tool" type="button" disabled>右转 90°</button>
-                    <button id="flip180Btn" class="btn-tool" type="button" disabled>翻转 180°</button>
-                </div>
+                <button id="resetSelectedCropBtn" class="btn-tool btn-tool-full" type="button" disabled>还原选中框</button>
                 <button id="deleteSelectedCropBtn" class="btn-ghost-danger btn-tool-full" type="button" disabled>删除选中框</button>
             </div>
 
@@ -234,6 +226,6 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=4.3"></script>
+    <script src="/static/js/app.js?v=4.4"></script>
 </body>
 </html>

@@ -70,10 +70,6 @@ const syncParamsBtn = document.getElementById('syncParamsBtn');
 const undoBtn = document.getElementById('undoBtn');
 const redoBtn = document.getElementById('redoBtn');
 const resetSelectedCropBtn = document.getElementById('resetSelectedCropBtn');
-const autoOrientBtn = document.getElementById('autoOrientBtn');
-const rotateLeftBtn = document.getElementById('rotateLeftBtn');
-const rotateRightBtn = document.getElementById('rotateRightBtn');
-const flip180Btn = document.getElementById('flip180Btn');
 const deleteSelectedCropBtn = document.getElementById('deleteSelectedCropBtn');
 
 const consoleToggle = document.getElementById('consoleToggle');
@@ -1121,18 +1117,6 @@ function bindInspectorEvents() {
     if (resetSelectedCropBtn) {
         resetSelectedCropBtn.addEventListener('click', () => resetSelectedCropsToObb());
     }
-    if (autoOrientBtn) {
-        autoOrientBtn.addEventListener('click', () => autoOrientAllCrops());
-    }
-    if (rotateLeftBtn) {
-        rotateLeftBtn.addEventListener('click', () => rotateSelectedCrop(-90));
-    }
-    if (rotateRightBtn) {
-        rotateRightBtn.addEventListener('click', () => rotateSelectedCrop(90));
-    }
-    if (flip180Btn) {
-        flip180Btn.addEventListener('click', () => rotateSelectedCrop(180));
-    }
     if (deleteSelectedCropBtn) {
         deleteSelectedCropBtn.addEventListener('click', () => deleteSelectedCrop());
     }
@@ -1313,10 +1297,6 @@ function updateInspectorActionStates() {
     if (undoBtn) undoBtn.disabled = !fileData || !fileData.undoStack || fileData.undoStack.length === 0;
     if (redoBtn) redoBtn.disabled = !fileData || !fileData.redoStack || fileData.redoStack.length === 0;
     if (resetSelectedCropBtn) resetSelectedCropBtn.disabled = !fileData || !canResetSelectedCrops(fileData);
-    if (autoOrientBtn) autoOrientBtn.disabled = !fileData || !(fileData.rects && fileData.rects.length > 0);
-    if (rotateLeftBtn) rotateLeftBtn.disabled = selCount === 0;
-    if (rotateRightBtn) rotateRightBtn.disabled = selCount === 0;
-    if (flip180Btn) flip180Btn.disabled = selCount === 0;
     if (deleteSelectedCropBtn) deleteSelectedCropBtn.disabled = selCount === 0;
 }
 
@@ -1781,30 +1761,6 @@ function updateFileUiAfterRectsChange() {
     scheduleAutoSaveState();
 }
 
-function rotateSelectedCrop(deltaDeg) {
-    if (!currentFileId || !filesMap[currentFileId]) return;
-    const fileData = filesMap[currentFileId];
-    const rects = fileData.rects || [];
-    if (rects.length === 0) return;
-
-    const selIndices = getSelectedCropIndices(fileData);
-    if (selIndices.length === 0) return;
-
-    pushUndoState(currentFileId);
-
-    selIndices.forEach(idx => {
-        if (rects[idx]) {
-            const cur = getRectOrient(rects[idx]);
-            rects[idx].orient = (cur + deltaDeg + 360) % 360;
-            rects[idx]._userOrientModified = true;
-            delete rects[idx].flip180;
-        }
-    });
-
-    updateFileUiAfterRectsChange();
-    log(`[${fileData.name}] 旋转选中的 ${selIndices.length} 个裁剪框 (${deltaDeg > 0 ? '+' : ''}${deltaDeg}°)。`);
-}
-
 function deleteSelectedCrop() {
     if (!currentFileId || !filesMap[currentFileId]) return;
     const fileData = filesMap[currentFileId];
@@ -1925,59 +1881,6 @@ function updateRectBoundingBox(rect) {
     rect.y = Math.max(0, Math.round(minY));
     rect.w = Math.round(maxX - minX);
     rect.h = Math.round(maxY - minY);
-}
-
-async function autoOrientAllCrops() {
-    if (!currentFileId || !filesMap[currentFileId]) return;
-    const fileData = filesMap[currentFileId];
-    const rects = fileData.rects || [];
-    if (rects.length === 0) return;
-
-    if (autoOrientBtn) {
-        autoOrientBtn.disabled = true;
-        autoOrientBtn.innerText = '识别中…';
-    }
-
-    try {
-        pushUndoState(currentFileId);
-        const res = await fetch('/api/auto_orient', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                session_id: sessionId,
-                file_id: currentFileId,
-                rects: fileData.rects,
-                bg_type: fileData.params.bg_type,
-                auto_rotate: fileData.params.auto_rotate
-            })
-        });
-
-        const data = await res.json();
-        if (data.rects) {
-            if (data.image_rotated && data.thumbnail) {
-                fileData.thumbnail = data.thumbnail;
-                fileData._cachedImg = null;
-                const fileThumbImg = document.getElementById(`thumb-${currentFileId}`);
-                if (fileThumbImg) fileThumbImg.src = data.thumbnail;
-                showToast(`[${fileData.name}] 超过半数切片倒置，已自动翻转大图`, 3500);
-            }
-            fileData.rects = data.rects.map((r, idx) => {
-                const prev = rects[idx];
-                return (prev && prev._obbId) ? { ...r, _obbId: prev._obbId } : r;
-            });
-            updateFileUiAfterRectsChange();
-            showToast(data.message || '模型自动转正完成（Ctrl+Z 可撤销）');
-            log(`[${fileData.name}] ${data.message || '朝向智能预判校正完成。'}`);
-        }
-    } catch (err) {
-        log(`智能朝向预判异常: ${err}`);
-        showToast('模型自动转正失败，请查看控制台');
-    } finally {
-        if (autoOrientBtn) {
-            autoOrientBtn.innerText = '模型自动转正';
-            updateInspectorActionStates();
-        }
-    }
 }
 
 // 自由变换与手动操作状态管理器
