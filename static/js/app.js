@@ -941,7 +941,7 @@ function renderFileList() {
         el.className = 'file-item' + (id === currentFileId ? ' active' : '');
         el.id = `file-${id}`;
         el.innerHTML = `
-            <span class="file-name" title="${item.name}">${item.name}</span>
+            <span class="file-name">${item.name}</span>
             <span class="badge" id="badge-${id}">${validRectsCount}</span>
         `;
         el.addEventListener('click', () => selectFile(id, true));
@@ -986,14 +986,14 @@ function renderStreamContainer() {
                     <div class="stream-page-header">
                         <div class="stream-page-title">
                             <span class="stream-page-num">[#${index + 1}]</span>
-                            <span class="stream-page-name" title="${item.name}">${item.name}</span>
+                            <span class="stream-page-name">${item.name}</span>
                             <span class="stream-page-dim">(${item.width}×${item.height})</span>
                         </div>
                         <div class="stream-page-actions">
                             <div class="card-view-tabs" id="tabs-${fileId}">
-                                <button class="card-tab-btn ${itemMode === 'original' ? 'active' : ''}" data-mode="original" data-file-id="${fileId}" title="原图与标框 (快捷键: 1)">1. 原图</button>
-                                <button class="card-tab-btn ${itemMode === 'threshold' ? 'active' : ''}" data-mode="threshold" data-file-id="${fileId}" title="二值化调试图 (快捷键: 2)">2. 二值化</button>
-                                <button class="card-tab-btn ${itemMode === 'blurred' ? 'active' : ''}" data-mode="blurred" data-file-id="${fileId}" title="灰度滤波图 (快捷键: 3)">3. 滤波</button>
+                                <button class="card-tab-btn ${itemMode === 'original' ? 'active' : ''}" data-mode="original" data-file-id="${fileId}">原图</button>
+                                <button class="card-tab-btn ${itemMode === 'threshold' ? 'active' : ''}" data-mode="threshold" data-file-id="${fileId}">二值化</button>
+                                <button class="card-tab-btn ${itemMode === 'blurred' ? 'active' : ''}" data-mode="blurred" data-file-id="${fileId}">滤波</button>
                             </div>
                         </div>
                     </div>
@@ -1034,7 +1034,7 @@ function renderStreamContainer() {
                         <div class="ctrl-input-row">
                             <input type="range" id="threshold-${fileId}" min="0" max="255" value="${item.params.threshold}" class="range-input" ${threshDisabledAttr} ${threshDisabledStyle}>
                             <input type="number" id="thresholdNum-${fileId}" min="0" max="255" value="${item.params.threshold}" class="num-input" ${threshDisabledAttr} ${threshDisabledStyle}>
-                            <button id="estimateThreshBtn-${fileId}" class="btn-mini" title="估算最佳阈值" ${threshDisabledAttr} ${threshDisabledStyle}>估算</button>
+                            <button id="estimateThreshBtn-${fileId}" class="btn-mini" ${threshDisabledAttr} ${threshDisabledStyle}>估算</button>
                         </div>
                     </div>
                     <div class="ctrl-group">
@@ -1073,8 +1073,8 @@ function renderStreamContainer() {
                     </div>
                     <div class="tool-divider"></div>
                     <div class="tool-grid">
-                        <button id="reDetectBtn-${fileId}" class="btn-tool" title="以当前参数重新检测">重新检测</button>
-                        <button id="syncParamsBtn-${fileId}" class="btn-tool" title="将当前参数同步到所有图片">同步至全部</button>
+                        <button id="reDetectBtn-${fileId}" class="btn-tool">重新检测</button>
+                        <button id="syncParamsBtn-${fileId}" class="btn-tool">同步至全部</button>
                     </div>
                     <div class="shortcut-tip-box">
                         <div class="shortcut-grid">

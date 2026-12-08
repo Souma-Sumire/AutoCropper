@@ -3,10 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>AutoCropper - 智能图像批量裁剪工作台</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/style.css?v=2.0">
+    <link rel="stylesheet" href="/static/css/style.css?v=3.0">
 </head>
 <body>
     <div class="workbench-layout">
@@ -14,24 +11,24 @@
         <aside class="panel-left">
             <div class="panel-section file-manager-section">
                 <div class="section-header">
-                    <span>扫描件列表</span>
-                    <span class="draft-indicator" id="draftIndicator" title="编辑进度实时保存在浏览器缓存，按 Ctrl+S 立即暂存">● 草稿已暂存</span>
+                    <span>扫描件</span>
+                    <span class="draft-indicator" id="draftIndicator">草稿已暂存</span>
                 </div>
                 <div class="ctrl-group">
                     <input type="file" id="fileInput" accept="image/*" multiple style="display: none;">
-                    <div style="display: flex; gap: 6px;">
-                        <button id="uploadBtn" class="btn-secondary" style="flex: 1;">添加本地图片</button>
-                        <button id="clearAllBtn" class="btn-secondary" style="width: 52px;" title="清空全部已载入文件">清空</button>
+                    <div class="left-action-row">
+                        <button id="uploadBtn" class="btn-tinted" style="flex: 1;">添加本地图片</button>
+                        <button id="clearAllBtn" class="btn-ghost-danger" type="button">清空</button>
                     </div>
                 </div>
                 <div id="batchSummary" class="summary-badge">0 个文件 · 共 0 张子图</div>
                 <div id="fileListContainer" class="file-list-box"></div>
             </div>
 
-            <!-- 导出操作：极简普通按钮，避免占据左侧首屏信息量 -->
-            <div class="panel-section export-section" style="display: flex; flex-direction: column; gap: 6px;">
-                <button id="openExportModalBtn" class="btn-primary" style="height: 32px; width: 100%;" disabled>导出切片 (待添加图片)</button>
-                <button id="openLastExportDirBtn" class="btn-secondary" style="height: 28px; width: 100%; display: none;" type="button" title="在系统文件资源管理器中打开导出目录">打开导出文件夹 ↗</button>
+            <!-- 导出操作 -->
+            <div class="panel-section export-section">
+                <button id="openExportModalBtn" class="btn-primary" disabled>导出切片 (待添加图片)</button>
+                <button id="openLastExportDirBtn" class="btn-secondary" style="display: none;" type="button">打开导出文件夹</button>
             </div>
         </aside>
 
@@ -76,20 +73,20 @@
         <div class="drag-overlay-box">释放鼠标以导入扫描件</div>
     </div>
 
-    <!-- 犄角旮旯：右下角极简控制台浮动停靠栏与浮窗 -->
+    <!-- 右下角极简控制台停靠栏与浮窗 -->
     <div class="corner-console-dock">
         <span class="corner-status-msg" id="statusbarMsg" style="display: none;">控制台就绪</span>
-        <button id="consoleToggle" class="corner-console-btn" title="查看工程控制台日志">控制台日志 ▤</button>
+        <button id="consoleToggle" class="corner-console-btn" type="button">控制台日志</button>
     </div>
     <div id="consoleDrawer" class="corner-console-popover" style="display: none;">
         <div class="corner-console-header">
-            <span class="corner-console-title">工程控制台日志 (CONSOLE LOGS)</span>
+            <span class="corner-console-title">控制台日志</span>
             <div class="corner-console-actions">
-                <button id="clearLogBtn" class="corner-btn-mini">清空</button>
-                <button id="closeLogBtn" class="corner-btn-mini">收起 ✕</button>
+                <button id="clearLogBtn" class="corner-btn-mini" type="button">清空</button>
+                <button id="closeLogBtn" class="corner-btn-mini" type="button">收起</button>
             </div>
         </div>
-        <textarea id="consoleLog" readonly>控制台就绪，请上传文件开始处理...</textarea>
+        <textarea id="consoleLog" readonly>控制台就绪，请添加图片开始处理...</textarea>
     </div>
 
     <!-- 状态保存与操作反馈 Toast -->
@@ -100,7 +97,7 @@
         <div class="modal-box">
             <div class="modal-header">
                 <span class="modal-title">导出切片</span>
-                <button id="closeExportModalBtn" class="modal-close-btn" type="button" title="关闭 (Esc)">✕</button>
+                <button id="closeExportModalBtn" class="modal-close-btn" type="button">关闭</button>
             </div>
             <div class="modal-body">
                 <div class="ctrl-group">
@@ -129,9 +126,9 @@
                 <div class="ctrl-group">
                     <div class="ctrl-label-row">
                         <span>命名格式</span>
-                        <span class="help-tooltip" title="通配符: {original} 原文件名, {index:02d} 两位编号 (01, 02...), {index} 序号">?</span>
                     </div>
                     <input type="text" id="namingTemplate" value="{original}_{index:02d}" class="text-input">
+                    <div class="ctrl-inline-hint">支持 {original} 原文件名、{index:02d} 两位编号、{index} 序号</div>
                 </div>
 
                 <div class="ctrl-group" style="margin-bottom: 0;">
