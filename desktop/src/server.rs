@@ -562,8 +562,6 @@ fn handle_request(mut req: Request, state: SharedState) {
             let data = read_json_body(&mut req);
             let sid = data.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
             let fid = data.get("file_id").and_then(|v| v.as_str()).unwrap_or("");
-            let min_area_pct = data.get("min_area_pct").and_then(|v| v.as_f64()).unwrap_or(0.25);
-            let max_area_pct = data.get("max_area_pct").and_then(|v| v.as_f64()).unwrap_or(80.0);
             let padding = data.get("padding").and_then(|v| v.as_i64()).unwrap_or(2) as i32;
             let allow_auto_invert = data.get("allow_auto_invert").and_then(|v| v.as_bool()).unwrap_or(true);
             let auto_rotate = data.get("auto_rotate").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -578,7 +576,7 @@ fn handle_request(mut req: Request, state: SharedState) {
             };
 
             let t0 = Instant::now();
-            let Some(mut rects) = obb::detect_obb_rects(&preview_img, padding, min_area_pct, max_area_pct) else {
+            let Some(mut rects) = obb::detect_obb_rects(&preview_img, padding) else {
                 respond_json(
                     req,
                     500,

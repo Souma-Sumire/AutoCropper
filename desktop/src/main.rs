@@ -44,7 +44,7 @@ fn run_cli_bench(dir: &str) {
 
         let t1 = Instant::now();
         let (prev, _) = cropper::resize_to_limit(&orig, 1600);
-        let Some(mut rects) = obb::detect_obb_rects(&prev, 5, 0.25, 80.0) else {
+        let Some(mut rects) = obb::detect_obb_rects(&prev, 5) else {
             eprintln!("#{}: OBB 模型不可用，跳过检测", idx + 1);
             continue;
         };
