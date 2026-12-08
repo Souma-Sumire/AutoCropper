@@ -29,6 +29,7 @@ PREVIEW_MAX_SIDE = 1800
 
 def create_app(image_dir: Path, label_dir: Path) -> Flask:
     app = Flask(__name__, template_folder=str(BASE_DIR / "templates"))
+    app.config["TEMPLATES_AUTO_RELOAD"] = True
     image_dir.mkdir(parents=True, exist_ok=True)
     label_dir.mkdir(parents=True, exist_ok=True)
     PREVIEW_CACHE_DIR.mkdir(parents=True, exist_ok=True)

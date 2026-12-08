@@ -209,8 +209,8 @@
     <div>
       <strong>操作说明：</strong>
       左键拖拽 = 像裁剪一样框出照片（尽量贴紧四条纸边，含白边） |
-      拖框上方<strong>绿点</strong>或按 <strong>Q/E</strong> = 旋转框 |
-      滚轮 = 缩放 | 右键拖拽 = 移动画面 | Delete = 删除
+      拖框上方<strong>绿点</strong>或按 <strong>Q/E</strong> = 精调旋转 0.2°（Shift = 1°） |
+      滚轮 = 缩放 | 中键或右键拖拽 = 移动画面 | Delete = 删除
     </div>
     <div id="angleReadout">选中框角度: --</div>
   </div>
@@ -347,7 +347,7 @@ function updateUI() {
   pageBoxesCount.textContent = `当前 ${boxes.length} 框`;
   if (selectedIdx >= 0 && boxes[selectedIdx]) {
     const deg = (boxes[selectedIdx].angle * 180 / Math.PI).toFixed(1);
-    angleReadout.textContent = `选中框角度: ${deg}°（按 Q / E 微调）`;
+    angleReadout.textContent = `选中框角度: ${deg}°（Q/E 微调 0.2°，Shift 1°）`;
   } else {
     angleReadout.textContent = "选中框角度: --";
   }
@@ -535,6 +535,7 @@ async function init() {
 
 // Mouse interactions
 canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("auxclick", e => { if (e.button === 1) e.preventDefault(); });
 
 canvas.addEventListener("mousedown", e => {
   if (!currentImg) return;
@@ -543,8 +544,9 @@ canvas.addEventListener("mousedown", e => {
   const sy = e.clientY - rect.top;
   const pt = screenToImg(sx, sy);
 
-  // Right click or Space+Left click -> Pan
-  if (e.button === 2 || (e.button === 0 && spaceDown)) {
+  // Middle click, Right click, or Space+Left click -> Pan
+  if (e.button === 1 || e.button === 2 || (e.button === 0 && spaceDown)) {
+    e.preventDefault();
     mode = "pan";
     dragStartScreen = { x: sx, y: sy };
     viewStart = { x: viewX, y: viewY };
@@ -698,13 +700,13 @@ window.addEventListener("keydown", e => {
     }
   } else if (e.key.toLowerCase() === "q" && selectedIdx >= 0) {
     pushUndo();
-    const step = (e.shiftKey ? 5 : 1) * Math.PI / 180;
+    const step = (e.shiftKey ? 1.0 : 0.2) * Math.PI / 180;
     boxes[selectedIdx].angle -= step;
     scheduleSave();
     render();
   } else if (e.key.toLowerCase() === "e" && selectedIdx >= 0) {
     pushUndo();
-    const step = (e.shiftKey ? 5 : 1) * Math.PI / 180;
+    const step = (e.shiftKey ? 1.0 : 0.2) * Math.PI / 180;
     boxes[selectedIdx].angle += step;
     scheduleSave();
     render();
