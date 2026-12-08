@@ -5,7 +5,7 @@ use ort::session::Session;
 use std::sync::{Mutex, OnceLock};
 
 const OBB_INPUT_SIZE: u32 = 1024;
-const OBB_CONF_THRES: f32 = 0.35;
+const OBB_CONF_THRES: f32 = 0.55;
 const OBB_IOU_THRES: f64 = 0.45;
 const OBB_PAD_VALUE: f32 = 114.0 / 255.0;
 
@@ -153,6 +153,8 @@ fn decode_obb_predictions(
     img_w: u32,
     img_h: u32,
     padding: i32,
+    min_area_pct: f64,
+    max_area_pct: f64,
 ) -> Vec<RectItem> {
     if data.len() < 6 * num_preds || num_preds == 0 || scale <= 0.0 {
         return Vec::new();
@@ -190,14 +192,23 @@ fn decode_obb_predictions(
 
     let max_w = img_w as i32;
     let max_h = img_h as i32;
+    let total_area = (img_w as f64) * (img_h as f64);
+    let min_area = total_area * (min_area_pct.max(0.0) / 100.0);
+    let max_area = total_area * (max_area_pct.min(100.0) / 100.0);
     let pad_px = padding.max(0) as f64 * 2.0;
     let mut rects = Vec::with_capacity(kept.len());
 
     for k in kept {
         let cx_prev = (k.cx - pad_left) / scale;
         let cy_prev = (k.cy - pad_top) / scale;
-        let mut rw = (k.w / scale + pad_px).max(1.0);
-        let mut rh = (k.h / scale + pad_px).max(1.0);
+        let raw_w = (k.w / scale).max(1.0);
+        let raw_h = (k.h / scale).max(1.0);
+        let area = raw_w * raw_h;
+        if area < min_area || area > max_area {
+            continue;
+        }
+        let mut rw = (raw_w + pad_px).max(1.0);
+        let mut rh = (raw_h + pad_px).max(1.0);
         let mut angle = k.angle_rad.to_degrees();
 
         // 严格将旋转角归一化到 [-45°, 45°]，超出时加减 90° 并互换宽高，防止放倒竖版照片
@@ -239,7 +250,12 @@ fn decode_obb_predictions(
 }
 
 /// 使用 `models/photo_obb.onnx` 检测预览图中的照片旋转框；模型不可用或推理失败时返回 `None`
-pub fn detect_obb_rects(preview: &RgbImage, padding: i32) -> Option<Vec<RectItem>> {
+pub fn detect_obb_rects(
+    preview: &RgbImage,
+    padding: i32,
+    min_area_pct: f64,
+    max_area_pct: f64,
+) -> Option<Vec<RectItem>> {
     let eng = OBB_ENGINE.get_or_init(init_obb_engine).as_ref()?;
     let (img_w, img_h) = preview.dimensions();
     if img_w == 0 || img_h == 0 {
@@ -288,6 +304,8 @@ pub fn detect_obb_rects(preview: &RgbImage, padding: i32) -> Option<Vec<RectItem
         img_w,
         img_h,
         padding,
+        min_area_pct,
+        max_area_pct,
     ))
 }
 
@@ -313,7 +331,7 @@ mod tests {
         // 88° 表示 w/h 对应横向/纵向互换后的竖版图，归一化到 [-45°, 45°] 应变为 -2° 且宽高互换
         set_col(&mut data, 2, 700.0, 320.0, 240.0, 160.0, 0.88, 88.0);
 
-        let rects = decode_obb_predictions(&data, n, 1.0, 0.0, 0.0, 1024, 1024, 0);
+        let rects = decode_obb_predictions(&data, n, 1.0, 0.0, 0.0, 1024, 1024, 0, 0.25, 80.0);
         assert_eq!(rects.len(), 2, "重叠框应被 Rotated NMS 抑制");
 
         let portrait = &rects[1];

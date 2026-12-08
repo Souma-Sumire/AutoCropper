@@ -44,7 +44,7 @@ fn run_cli_bench(dir: &str) {
 
         let t1 = Instant::now();
         let (prev, _) = cropper::resize_to_limit(&orig, 1600);
-        let (mut rects, th) = if let Some(obb_rects) = obb::detect_obb_rects(&prev, 5) {
+        let (mut rects, th) = if let Some(obb_rects) = obb::detect_obb_rects(&prev, 5, 0.25, 80.0) {
             (obb_rects, 0)
         } else {
             let gray = cropper::rgb_to_gray(&prev);

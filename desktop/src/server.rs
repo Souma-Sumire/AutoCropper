@@ -608,9 +608,9 @@ fn handle_request(mut req: Request, state: SharedState) {
             };
 
             let t0 = Instant::now();
-            let try_obb = (threshold_mode != "fixed" || allow_auto_invert) && debug_mode == "original";
+            let try_obb = threshold_mode == "obb" && debug_mode == "original";
             let obb_result = if try_obb {
-                obb::detect_obb_rects(&preview_img, padding)
+                obb::detect_obb_rects(&preview_img, padding, min_area_pct, max_area_pct)
             } else {
                 None
             };

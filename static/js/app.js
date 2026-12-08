@@ -364,7 +364,7 @@ async function restoreWorkspaceState() {
                 params: f.params || {
                     blur_kernel: 3,
                     threshold: 180,
-                    threshold_mode: 'fixed',
+                    threshold_mode: 'obb',
                     morph_size: 0,
                     bg_type: 'light',
                     min_area_pct: 0.25,
@@ -671,7 +671,7 @@ uploadBtn.addEventListener('click', async () => {
                         params: {
                             blur_kernel: 3,
                             threshold: autoThresh,
-                            threshold_mode: 'fixed',
+                            threshold_mode: 'obb',
                             morph_size: 0,
                             bg_type: 'light',
                             min_area_pct: 0.25,
@@ -885,7 +885,7 @@ async function handleFiles(files) {
                     params: {
                         blur_kernel: 3,
                         threshold: autoThresh,
-                        threshold_mode: 'fixed',
+                        threshold_mode: 'obb',
                         morph_size: 0,
                         bg_type: 'light',
                         min_area_pct: 0.25,
@@ -969,12 +969,15 @@ function renderStreamContainer() {
         const validCount = (item.rects || []).filter(r => !r.excluded).length;
         const itemMode = item.debugMode || 'original';
 
-        const isFixedMode = (item.params.threshold_mode === 'fixed');
+        const modeVal = item.params.threshold_mode || 'obb';
+        const isObbMode = (modeVal === 'obb');
+        const isFixedMode = (modeVal === 'fixed');
+        const legacyPanelStyle = isObbMode ? 'display: none;' : 'display: flex; flex-direction: column; gap: 10px;';
         const threshDisabledAttr = isFixedMode ? '' : 'disabled';
         const threshDisabledStyle = isFixedMode ? '' : 'style="opacity: 0.4; cursor: not-allowed;"';
         let threshBadgeText = item.params.threshold;
-        if (item.params.threshold_mode === 'otsu') threshBadgeText = `${item.params.threshold} (自动)`;
-        else if (item.params.threshold_mode === 'adaptive') threshBadgeText = '自适应';
+        if (modeVal === 'otsu') threshBadgeText = `${item.params.threshold} (自动)`;
+        else if (modeVal === 'adaptive') threshBadgeText = '自适应';
 
         if (!pageEl) {
             pageEl = document.createElement('div');
@@ -1009,39 +1012,42 @@ function renderStreamContainer() {
 
                 <div class="stream-page-right">
                     <div class="ctrl-group">
-                        <div class="ctrl-label-row"><span>高斯滤波降噪</span></div>
-                        <select id="blurKernel-${fileId}" class="select-input">
-                            <option value="1" ${item.params.blur_kernel == 1 ? 'selected' : ''}>1 (无模糊)</option>
-                            <option value="3" ${item.params.blur_kernel == 3 ? 'selected' : ''}>3 (推荐)</option>
-                            <option value="5" ${item.params.blur_kernel == 5 ? 'selected' : ''}>5</option>
-                            <option value="7" ${item.params.blur_kernel == 7 ? 'selected' : ''}>7</option>
-                            <option value="9" ${item.params.blur_kernel == 9 ? 'selected' : ''}>9</option>
-                            <option value="15" ${item.params.blur_kernel == 15 ? 'selected' : ''}>15</option>
-                        </select>
-                    </div>
-                    <div class="ctrl-group">
-                        <div class="ctrl-label-row"><span>二值化算法</span></div>
+                        <div class="ctrl-label-row"><span>识别引擎</span></div>
                         <select id="threshMode-${fileId}" class="select-input">
-                            <option value="fixed" ${item.params.threshold_mode === 'fixed' ? 'selected' : ''}>固定阈值 (手动微调)</option>
-                            <option value="otsu" ${item.params.threshold_mode === 'otsu' ? 'selected' : ''}>Otsu 大津法 (自动双峰)</option>
-                            <option value="adaptive" ${item.params.threshold_mode === 'adaptive' ? 'selected' : ''}>自适应局部高斯</option>
+                            <option value="obb" ${modeVal === 'obb' ? 'selected' : ''}>智能旋转框 (OBB)</option>
+                            <option value="fixed" ${modeVal === 'fixed' ? 'selected' : ''}>传统固定阈值 (手动微调)</option>
+                            <option value="otsu" ${modeVal === 'otsu' ? 'selected' : ''}>传统 Otsu 自动双峰</option>
+                            <option value="adaptive" ${modeVal === 'adaptive' ? 'selected' : ''}>传统自适应局部高斯</option>
                         </select>
                     </div>
-                    <div class="ctrl-group">
-                        <div class="ctrl-label-row">
-                            <span>二值化阈值</span>
+                    <div id="legacyThreshPanel-${fileId}" style="${legacyPanelStyle}">
+                        <div class="ctrl-group">
+                            <div class="ctrl-label-row"><span>高斯滤波降噪</span></div>
+                            <select id="blurKernel-${fileId}" class="select-input">
+                                <option value="1" ${item.params.blur_kernel == 1 ? 'selected' : ''}>1 (无模糊)</option>
+                                <option value="3" ${item.params.blur_kernel == 3 ? 'selected' : ''}>3 (推荐)</option>
+                                <option value="5" ${item.params.blur_kernel == 5 ? 'selected' : ''}>5</option>
+                                <option value="7" ${item.params.blur_kernel == 7 ? 'selected' : ''}>7</option>
+                                <option value="9" ${item.params.blur_kernel == 9 ? 'selected' : ''}>9</option>
+                                <option value="15" ${item.params.blur_kernel == 15 ? 'selected' : ''}>15</option>
+                            </select>
                         </div>
-                        <div class="ctrl-input-row">
-                            <input type="range" id="threshold-${fileId}" min="0" max="255" value="${item.params.threshold}" class="range-input" ${threshDisabledAttr} ${threshDisabledStyle}>
-                            <input type="number" id="thresholdNum-${fileId}" min="0" max="255" value="${item.params.threshold}" class="num-input" ${threshDisabledAttr} ${threshDisabledStyle}>
-                            <button id="estimateThreshBtn-${fileId}" class="btn-mini" ${threshDisabledAttr} ${threshDisabledStyle}>估算</button>
+                        <div class="ctrl-group">
+                            <div class="ctrl-label-row">
+                                <span>二值化阈值</span>
+                            </div>
+                            <div class="ctrl-input-row">
+                                <input type="range" id="threshold-${fileId}" min="0" max="255" value="${item.params.threshold}" class="range-input" ${threshDisabledAttr} ${threshDisabledStyle}>
+                                <input type="number" id="thresholdNum-${fileId}" min="0" max="255" value="${item.params.threshold}" class="num-input" ${threshDisabledAttr} ${threshDisabledStyle}>
+                                <button id="estimateThreshBtn-${fileId}" class="btn-mini" ${threshDisabledAttr} ${threshDisabledStyle}>估算</button>
+                            </div>
                         </div>
-                    </div>
-                    <div class="ctrl-group">
-                        <div class="ctrl-label-row"><span>形态学平滑 (px)</span></div>
-                        <div class="ctrl-input-row">
-                            <input type="range" id="morphSizeRange-${fileId}" min="0" max="15" value="${item.params.morph_size || 0}" class="range-input">
-                            <input type="number" id="morphSizeNum-${fileId}" min="0" max="15" value="${item.params.morph_size || 0}" class="num-input">
+                        <div class="ctrl-group">
+                            <div class="ctrl-label-row"><span>形态学平滑 (px)</span></div>
+                            <div class="ctrl-input-row">
+                                <input type="range" id="morphSizeRange-${fileId}" min="0" max="15" value="${item.params.morph_size || 0}" class="range-input">
+                                <input type="number" id="morphSizeNum-${fileId}" min="0" max="15" value="${item.params.morph_size || 0}" class="num-input">
+                            </div>
                         </div>
                     </div>
                     <div class="ctrl-group">
@@ -1225,8 +1231,17 @@ function bindCardEvents(fileId) {
         });
     }
 
+    const legacyPanel = document.getElementById(`legacyThreshPanel-${fileId}`);
     const updateThreshModeUi = (mode) => {
+        const isObb = (mode === 'obb');
         const isFixed = (mode === 'fixed');
+        if (legacyPanel) {
+            legacyPanel.style.display = isObb ? 'none' : 'flex';
+            if (!isObb) {
+                legacyPanel.style.flexDirection = 'column';
+                legacyPanel.style.gap = '10px';
+            }
+        }
         if (threshRange) {
             threshRange.disabled = !isFixed;
             threshRange.style.opacity = isFixed ? '1' : '0.4';
@@ -1252,14 +1267,14 @@ function bindCardEvents(fileId) {
             }
         }
     };
-    updateThreshModeUi(fileData.params.threshold_mode || 'fixed');
+    updateThreshModeUi(fileData.params.threshold_mode || 'obb');
 
     if (threshMode) {
         threshMode.addEventListener('change', (e) => {
             const m = e.target.value;
             fileData.params.threshold_mode = m;
             updateThreshModeUi(m);
-            log(`[${fileData.name}] 切换二值化算法: ${e.target.options[e.target.selectedIndex].text}`);
+            log(`[${fileData.name}] 切换识别引擎: ${e.target.options[e.target.selectedIndex].text}`);
             requestPreview(fileId, false);
         });
     }
@@ -1464,8 +1479,18 @@ function syncCardControls(fileId, params) {
     const blur = document.getElementById(`blurKernel-${fileId}`);
     if (blur) blur.value = params.blur_kernel;
     const threshMode = document.getElementById(`threshMode-${fileId}`);
-    if (threshMode) threshMode.value = params.threshold_mode || 'fixed';
-    const isFixed = (params.threshold_mode === 'fixed');
+    const modeVal = params.threshold_mode || 'obb';
+    if (threshMode) threshMode.value = modeVal;
+    const isObb = (modeVal === 'obb');
+    const isFixed = (modeVal === 'fixed');
+    const legacyPanel = document.getElementById(`legacyThreshPanel-${fileId}`);
+    if (legacyPanel) {
+        legacyPanel.style.display = isObb ? 'none' : 'flex';
+        if (!isObb) {
+            legacyPanel.style.flexDirection = 'column';
+            legacyPanel.style.gap = '10px';
+        }
+    }
     const threshRange = document.getElementById(`threshold-${fileId}`);
     if (threshRange) {
         threshRange.value = params.threshold;
