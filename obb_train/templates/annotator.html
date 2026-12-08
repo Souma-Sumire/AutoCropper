@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>照片框选标注工具 - AutoCropper</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #181a1f;
+    color: #e6e8ec;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+  .topbar {
+    height: 52px;
+    background: #21242b;
+    border-bottom: 1px solid #30343e;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    gap: 12px;
+  }
+  .brand {
+    font-size: 15px;
+    font-weight: 600;
+    color: #ffffff;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    font-size: 12px;
+    font-weight: 500;
+    background: #2d333f;
+    color: #9fb3c8;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  button {
+    background: #2e333d;
+    color: #e6e8ec;
+    border: 1px solid #3f4654;
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  button:hover:not(:disabled) { background: #3b4250; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: #2563eb;
+    border-color: #3b82f6;
+    color: #fff;
+  }
+  button.primary:hover:not(:disabled) { background: #1d4ed8; }
+  button.danger {
+    background: #7f1d1d;
+    border-color: #991b1b;
+    color: #fecaca;
+  }
+  button.danger:hover:not(:disabled) { background: #991b1b; }
+  .status-pill {
+    font-size: 12px;
+    color: #4ade80;
+    min-width: 72px;
+    text-align: right;
+  }
+  .main {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .sidebar {
+    width: 240px;
+    background: #1d2026;
+    border-right: 1px solid #30343e;
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar-head {
+    padding: 12px 14px;
+    border-bottom: 1px solid #2b2f38;
+    font-size: 13px;
+    color: #9ca3af;
+    display: flex;
+    justify-content: space-between;
+  }
+  .img-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px;
+  }
+  .img-item {
+    padding: 9px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    margin-bottom: 3px;
+    color: #cbd5e1;
+  }
+  .img-item:hover { background: #282c34; }
+  .img-item.active {
+    background: #1e3a8a;
+    color: #ffffff;
+    font-weight: 500;
+  }
+  .img-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 155px;
+  }
+  .count-tag {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #2a2f3a;
+    color: #94a3b8;
+  }
+  .count-tag.done {
+    background: #14532d;
+    color: #86efac;
+  }
+  .canvas-wrap {
+    flex: 1;
+    position: relative;
+    background: #121418;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+  .empty-tip {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #94a3b8;
+    font-size: 15px;
+    pointer-events: none;
+  }
+  .footer {
+    height: 36px;
+    background: #21242b;
+    border-top: 1px solid #30343e;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #9ca3af;
+  }
+  .footer strong { color: #e2e8f0; }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <span>AutoCropper 照片框选标注</span>
+      <span class="badge" id="summaryBadge">加载中...</span>
+    </div>
+    <div class="toolbar">
+      <button id="btnPrev">上一张 (A)</button>
+      <button id="btnNext" class="primary">下一张 (D)</button>
+      <button id="btnUndo">撤销 (Ctrl+Z)</button>
+      <button id="btnDelete" class="danger" disabled>删除选中 (Del)</button>
+      <button id="btnResetView">还原视图 (R)</button>
+      <span class="status-pill" id="saveStatus">就绪</span>
+    </div>
+  </div>
+
+  <div class="main">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span>待标注图片</span>
+        <span id="pageBoxesCount">当前 0 框</span>
+      </div>
+      <div class="img-list" id="imgList"></div>
+    </aside>
+
+    <div class="canvas-wrap" id="canvasWrap">
+      <canvas id="canvas"></canvas>
+      <div class="empty-tip" id="emptyTip" style="display:none;">
+        raw_images 目录暂无图片，请放入扫描件后刷新页面
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div>
+      <strong>操作说明：</strong>
+      左键拖拽 = 像裁剪一样框出照片（尽量贴紧四条纸边，含白边） |
+      拖框上方<strong>绿点</strong>或按 <strong>Q/E</strong> = 旋转框 |
+      滚轮 = 缩放 | 右键拖拽 = 移动画面 | Delete = 删除
+    </div>
+    <div id="angleReadout">选中框角度: --</div>
+  </div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const wrap = document.getElementById("canvasWrap");
+const imgListEl = document.getElementById("imgList");
+const summaryBadge = document.getElementById("summaryBadge");
+const pageBoxesCount = document.getElementById("pageBoxesCount");
+const saveStatus = document.getElementById("saveStatus");
+const angleReadout = document.getElementById("angleReadout");
+const emptyTip = document.getElementById("emptyTip");
+const btnPrev = document.getElementById("btnPrev");
+const btnNext = document.getElementById("btnNext");
+const btnUndo = document.getElementById("btnUndo");
+const btnDelete = document.getElementById("btnDelete");
+const btnResetView = document.getElementById("btnResetView");
+
+let images = [];
+let currentIdx = -1;
+let currentImg = null;
+let imgW = 1, imgH = 1;
+
+// boxes: [{ cx, cy, w, h, angle }] in image pixel coordinates
+let boxes = [];
+let selectedIdx = -1;
+let undoStack = [];
+
+// viewport transform
+let viewScale = 1;
+let viewX = 0;
+let viewY = 0;
+
+// interaction state
+let mode = null; // "draw" | "move" | "resize" | "rotate" | "pan"
+let dragStartImg = { x: 0, y: 0 };
+let dragStartScreen = { x: 0, y: 0 };
+let viewStart = { x: 0, y: 0 };
+let activeCorner = -1;
+let fixedOppositePt = null;
+let boxBackup = null;
+let spaceDown = false;
+let saveTimer = null;
+
+function pushUndo() {
+  undoStack.push(JSON.stringify(boxes));
+  if (undoStack.length > 40) undoStack.shift();
+}
+
+function undo() {
+  if (undoStack.length === 0) return;
+  boxes = JSON.parse(undoStack.pop());
+  selectedIdx = Math.min(selectedIdx, boxes.length - 1);
+  scheduleSave();
+  render();
+}
+
+function boxToCorners(b) {
+  const cos = Math.cos(b.angle), sin = Math.sin(b.angle);
+  const hw = b.w / 2, hh = b.h / 2;
+  const local = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+  return local.map(([lx, ly]) => [
+    b.cx + lx * cos - ly * sin,
+    b.cy + lx * sin + ly * cos,
+  ]);
+}
+
+function cornersToBox(pts) {
+  const cx = (pts[0][0] + pts[1][0] + pts[2][0] + pts[3][0]) / 4;
+  const cy = (pts[0][1] + pts[1][1] + pts[2][1] + pts[3][1]) / 4;
+  const dx = pts[1][0] - pts[0][0];
+  const dy = pts[1][1] - pts[0][1];
+  const w = Math.hypot(dx, dy);
+  const h = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+  const angle = Math.atan2(dy, dx);
+  return { cx, cy, w, h, angle };
+}
+
+function rotateHandlePos(b) {
+  const cos = Math.cos(b.angle), sin = Math.sin(b.angle);
+  const dist = b.h / 2 + 28 / viewScale;
+  // local (0, -dist)
+  return [b.cx + dist * sin, b.cy - dist * cos];
+}
+
+function screenToImg(sx, sy) {
+  return {
+    x: (sx - viewX) / viewScale,
+    y: (sy - viewY) / viewScale,
+  };
+}
+
+function imgToScreen(ix, iy) {
+  return {
+    x: ix * viewScale + viewX,
+    y: iy * viewScale + viewY,
+  };
+}
+
+function pointInBox(px, py, b) {
+  const dx = px - b.cx, dy = py - b.cy;
+  const cos = Math.cos(-b.angle), sin = Math.sin(-b.angle);
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  return Math.abs(lx) <= b.w / 2 && Math.abs(ly) <= b.h / 2;
+}
+
+function fitCanvasSize() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = wrap.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function resetView() {
+  if (!currentImg) return;
+  const rect = wrap.getBoundingClientRect();
+  const pad = 28;
+  const sx = (rect.width - pad * 2) / imgW;
+  const sy = (rect.height - pad * 2) / imgH;
+  viewScale = Math.min(sx, sy);
+  viewX = (rect.width - imgW * viewScale) / 2;
+  viewY = (rect.height - imgH * viewScale) / 2;
+  render();
+}
+
+function updateUI() {
+  btnPrev.disabled = currentIdx <= 0;
+  btnNext.disabled = currentIdx < 0 || currentIdx >= images.length - 1;
+  btnDelete.disabled = selectedIdx < 0;
+  pageBoxesCount.textContent = `当前 ${boxes.length} 框`;
+  if (selectedIdx >= 0 && boxes[selectedIdx]) {
+    const deg = (boxes[selectedIdx].angle * 180 / Math.PI).toFixed(1);
+    angleReadout.textContent = `选中框角度: ${deg}°（按 Q / E 微调）`;
+  } else {
+    angleReadout.textContent = "选中框角度: --";
+  }
+
+  let totalBoxes = 0;
+  let donePages = 0;
+  images.forEach((it, idx) => {
+    const c = idx === currentIdx ? boxes.length : it.boxes;
+    it.boxes = c;
+    totalBoxes += c;
+    if (c > 0) donePages++;
+  });
+  summaryBadge.textContent = `已标 ${donePages}/${images.length} 页 · 共 ${totalBoxes} 张照片`;
+
+  const tags = imgListEl.querySelectorAll(".count-tag");
+  tags.forEach((el, idx) => {
+    const c = images[idx].boxes;
+    el.textContent = `${c} 框`;
+    el.classList.toggle("done", c > 0);
+  });
+}
+
+function render() {
+  updateUI();
+  const rect = wrap.getBoundingClientRect();
+  ctx.clearRect(0, 0, rect.width, rect.height);
+  if (!currentImg) return;
+
+  ctx.save();
+  ctx.translate(viewX, viewY);
+  ctx.scale(viewScale, viewScale);
+  ctx.drawImage(currentImg, 0, 0, imgW, imgH);
+
+  boxes.forEach((b, idx) => {
+    const isSel = idx === selectedIdx;
+    const pts = boxToCorners(b);
+
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+
+    ctx.fillStyle = isSel ? "rgba(59, 130, 246, 0.18)" : "rgba(34, 197, 94, 0.12)";
+    ctx.fill();
+    ctx.lineWidth = (isSel ? 2.5 : 1.8) / viewScale;
+    ctx.strokeStyle = isSel ? "#60a5fa" : "#4ade80";
+    ctx.stroke();
+
+    // 标号
+    ctx.fillStyle = isSel ? "#2563eb" : "#15803d";
+    const fontSize = Math.max(12, 14 / viewScale);
+    ctx.font = `bold ${fontSize}px sans-serif`;
+    ctx.fillText(`#${idx + 1}`, pts[0][0] + 4 / viewScale, pts[0][1] + fontSize);
+
+    if (isSel) {
+      // 四角点
+      const r = 6 / viewScale;
+      pts.forEach(([px, py]) => {
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+        ctx.lineWidth = 2 / viewScale;
+        ctx.strokeStyle = "#2563eb";
+        ctx.stroke();
+      });
+
+      // 旋转手柄
+      const [rx, ry] = rotateHandlePos(b);
+      const topMidX = (pts[0][0] + pts[1][0]) / 2;
+      const topMidY = (pts[0][1] + pts[1][1]) / 2;
+      ctx.beginPath();
+      ctx.moveTo(topMidX, topMidY);
+      ctx.lineTo(rx, ry);
+      ctx.lineWidth = 2 / viewScale;
+      ctx.strokeStyle = "#4ade80";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(rx, ry, 7 / viewScale, 0, Math.PI * 2);
+      ctx.fillStyle = "#22c55e";
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+    }
+  });
+
+  ctx.restore();
+}
+
+async function saveNow() {
+  if (currentIdx < 0 || !images[currentIdx]) return;
+  const filename = images[currentIdx].name;
+  saveStatus.textContent = "保存中...";
+  saveStatus.style.color = "#facc15";
+  const payload = {
+    boxes: boxes.map(b => ({
+      points: boxToCorners(b).map(([x, y]) => [x / imgW, y / imgH])
+    }))
+  };
+  try {
+    const res = await fetch(`/api/labels/${encodeURIComponent(filename)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (res.ok) {
+      saveStatus.textContent = "已自动保存";
+      saveStatus.style.color = "#4ade80";
+    } else {
+      saveStatus.textContent = "保存失败";
+      saveStatus.style.color = "#f87171";
+    }
+  } catch {
+    saveStatus.textContent = "网络错误";
+    saveStatus.style.color = "#f87171";
+  }
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 180);
+}
+
+async function selectImage(idx) {
+  if (idx < 0 || idx >= images.length) return;
+  if (currentIdx >= 0) await saveNow();
+
+  currentIdx = idx;
+  selectedIdx = -1;
+  undoStack = [];
+  boxes = [];
+
+  Array.from(imgListEl.children).forEach((el, i) => {
+    el.classList.toggle("active", i === idx);
+  });
+
+  const name = images[idx].name;
+  saveStatus.textContent = "加载中...";
+
+  const img = new Image();
+  img.onload = async () => {
+    currentImg = img;
+    imgW = img.naturalWidth;
+    imgH = img.naturalHeight;
+
+    const res = await fetch(`/api/labels/${encodeURIComponent(name)}`);
+    const data = await res.json();
+    boxes = (data.boxes || []).map(item => {
+      const pts = item.points.map(([nx, ny]) => [nx * imgW, ny * imgH]);
+      return cornersToBox(pts);
+    });
+    saveStatus.textContent = "就绪";
+    resetView();
+  };
+  img.src = `/api/image/${encodeURIComponent(name)}?t=${Date.now()}`;
+}
+
+async function init() {
+  fitCanvasSize();
+  const res = await fetch("/api/images");
+  const data = await res.json();
+  images = data.images || [];
+  imgListEl.innerHTML = "";
+
+  if (images.length === 0) {
+    emptyTip.style.display = "flex";
+    summaryBadge.textContent = "暂无图片";
+    return;
+  }
+
+  images.forEach((it, idx) => {
+    const row = document.createElement("div");
+    row.className = "img-item";
+    row.innerHTML = `
+      <span class="img-name" title="${it.name}">${it.name}</span>
+      <span class="count-tag ${it.boxes > 0 ? "done" : ""}">${it.boxes} 框</span>
+    `;
+    row.onclick = () => selectImage(idx);
+    imgListEl.appendChild(row);
+  });
+
+  selectImage(0);
+}
+
+// Mouse interactions
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+
+canvas.addEventListener("mousedown", e => {
+  if (!currentImg) return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const pt = screenToImg(sx, sy);
+
+  // Right click or Space+Left click -> Pan
+  if (e.button === 2 || (e.button === 0 && spaceDown)) {
+    mode = "pan";
+    dragStartScreen = { x: sx, y: sy };
+    viewStart = { x: viewX, y: viewY };
+    canvas.style.cursor = "grabbing";
+    return;
+  }
+  if (e.button !== 0) return;
+
+  // 1. Check selected box rotate handle & corners first
+  if (selectedIdx >= 0) {
+    const sel = boxes[selectedIdx];
+    const [rx, ry] = rotateHandlePos(sel);
+    if (Math.hypot(pt.x - rx, pt.y - ry) <= 12 / viewScale) {
+      pushUndo();
+      mode = "rotate";
+      return;
+    }
+    const pts = boxToCorners(sel);
+    for (let i = 0; i < 4; i++) {
+      if (Math.hypot(pt.x - pts[i][0], pt.y - pts[i][1]) <= 10 / viewScale) {
+        pushUndo();
+        mode = "resize";
+        activeCorner = i;
+        const opp = (i + 2) % 4;
+        fixedOppositePt = pts[opp];
+        boxBackup = { ...sel };
+        return;
+      }
+    }
+  }
+
+  // 2. Check clicking inside any box (topmost first)
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    if (pointInBox(pt.x, pt.y, boxes[i])) {
+      selectedIdx = i;
+      pushUndo();
+      mode = "move";
+      dragStartImg = pt;
+      boxBackup = { ...boxes[i] };
+      render();
+      return;
+    }
+  }
+
+  // 3. Draw new box
+  pushUndo();
+  selectedIdx = boxes.length;
+  boxes.push({ cx: pt.x, cy: pt.y, w: 2, h: 2, angle: 0 });
+  mode = "draw";
+  dragStartImg = pt;
+  render();
+});
+
+window.addEventListener("mousemove", e => {
+  if (!mode || !currentImg) return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const pt = screenToImg(sx, sy);
+
+  if (mode === "pan") {
+    viewX = viewStart.x + (sx - dragStartScreen.x);
+    viewY = viewStart.y + (sy - dragStartScreen.y);
+    render();
+    return;
+  }
+
+  const b = boxes[selectedIdx];
+  if (!b) return;
+
+  if (mode === "draw") {
+    const x1 = Math.max(0, Math.min(imgW, dragStartImg.x));
+    const y1 = Math.max(0, Math.min(imgH, dragStartImg.y));
+    const x2 = Math.max(0, Math.min(imgW, pt.x));
+    const y2 = Math.max(0, Math.min(imgH, pt.y));
+    b.cx = (x1 + x2) / 2;
+    b.cy = (y1 + y2) / 2;
+    b.w = Math.max(2, Math.abs(x2 - x1));
+    b.h = Math.max(2, Math.abs(y2 - y1));
+  } else if (mode === "move") {
+    b.cx = boxBackup.cx + (pt.x - dragStartImg.x);
+    b.cy = boxBackup.cy + (pt.y - dragStartImg.y);
+  } else if (mode === "rotate") {
+    b.angle = Math.atan2(pt.y - b.cy, pt.x - b.cx) + Math.PI / 2;
+  } else if (mode === "resize") {
+    const ox = fixedOppositePt[0], oy = fixedOppositePt[1];
+    const cos = Math.cos(b.angle), sin = Math.sin(b.angle);
+    const vx = pt.x - ox, vy = pt.y - oy;
+    const localW = vx * cos + vy * sin;
+    const localH = -vx * sin + vy * cos;
+    const minSize = 10 / viewScale;
+    const nw = Math.max(minSize, Math.abs(localW));
+    const nh = Math.max(minSize, Math.abs(localH));
+    const sgnW = localW >= 0 ? 1 : -1;
+    const sgnH = localH >= 0 ? 1 : -1;
+    const ux = (nw * sgnW) / 2;
+    const uy = (nh * sgnH) / 2;
+    b.cx = ox + ux * cos - uy * sin;
+    b.cy = oy + ux * sin + uy * cos;
+    b.w = nw;
+    b.h = nh;
+  }
+  render();
+});
+
+window.addEventListener("mouseup", () => {
+  if (!mode) return;
+  if (mode === "draw") {
+    const b = boxes[selectedIdx];
+    if (!b || b.w * viewScale < 12 || b.h * viewScale < 12) {
+      boxes.pop();
+      undoStack.pop();
+      selectedIdx = -1;
+    }
+  }
+  if (mode !== "pan") scheduleSave();
+  mode = null;
+  canvas.style.cursor = spaceDown ? "grab" : "crosshair";
+  render();
+});
+
+canvas.addEventListener("wheel", e => {
+  if (!currentImg) return;
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const sx = e.clientX - rect.left;
+  const sy = e.clientY - rect.top;
+  const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+  const nextScale = Math.max(0.05, Math.min(20, viewScale * factor));
+  viewX = sx - (sx - viewX) * (nextScale / viewScale);
+  viewY = sy - (sy - viewY) * (nextScale / viewScale);
+  viewScale = nextScale;
+  render();
+}, { passive: false });
+
+window.addEventListener("keydown", e => {
+  if (e.code === "Space") {
+    spaceDown = true;
+    canvas.style.cursor = "grab";
+    e.preventDefault();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    undo();
+  } else if (e.key === "Delete" || e.key === "Backspace") {
+    if (selectedIdx >= 0) {
+      pushUndo();
+      boxes.splice(selectedIdx, 1);
+      selectedIdx = -1;
+      scheduleSave();
+      render();
+    }
+  } else if (e.key.toLowerCase() === "q" && selectedIdx >= 0) {
+    pushUndo();
+    const step = (e.shiftKey ? 5 : 1) * Math.PI / 180;
+    boxes[selectedIdx].angle -= step;
+    scheduleSave();
+    render();
+  } else if (e.key.toLowerCase() === "e" && selectedIdx >= 0) {
+    pushUndo();
+    const step = (e.shiftKey ? 5 : 1) * Math.PI / 180;
+    boxes[selectedIdx].angle += step;
+    scheduleSave();
+    render();
+  } else if (e.key.toLowerCase() === "a") {
+    selectImage(currentIdx - 1);
+  } else if (e.key.toLowerCase() === "d") {
+    selectImage(currentIdx + 1);
+  } else if (e.key.toLowerCase() === "r") {
+    resetView();
+  }
+});
+
+window.addEventListener("keyup", e => {
+  if (e.code === "Space") {
+    spaceDown = false;
+    canvas.style.cursor = "crosshair";
+  }
+});
+
+btnPrev.onclick = () => selectImage(currentIdx - 1);
+btnNext.onclick = () => selectImage(currentIdx + 1);
+btnUndo.onclick = undo;
+btnDelete.onclick = () => {
+  if (selectedIdx >= 0) {
+    pushUndo();
+    boxes.splice(selectedIdx, 1);
+    selectedIdx = -1;
+    scheduleSave();
+    render();
+  }
+};
+btnResetView.onclick = resetView;
+window.addEventListener("resize", () => {
+  fitCanvasSize();
+  render();
+});
+
+init();
+</script>
+</body>
+</html>

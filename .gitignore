@@ -37,4 +37,13 @@ desktop/target/
 models/orientation_v2.onnx
 models/photo_obb.onnx
 
+# OBB 本地训练工作区产物（切勿提交用户素材、数据集与权重）
+obb_train/raw_images/
+obb_train/raw_labels/
+obb_train/dataset/
+obb_train/runs/
+obb_train/preview_cache/
+obb_train/*.pt
+obb_train/*.onnx
+
 
